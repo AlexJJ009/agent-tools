@@ -1,6 +1,8 @@
 import importlib.util
+import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -630,6 +632,235 @@ class AgentWtTests(unittest.TestCase):
         self.cli("prune", "--apply", "--json")
         completed, payload = self.cli("doctor", "--min-free-gib", "0", "--json", check=False)
         self.assertEqual(completed.returncode, 0, payload["warnings"])
+
+    # -- review blockers (B1-B6) and polish ------------------------------------
+
+    def parsed(self, *argv):
+        args = agent_wt.build_parser().parse_args(["-C", str(self.repo), *argv])
+        args.cwd = args.cwd.resolve()
+        return args
+
+    def test_b1_bare_word_never_selects_the_worktree_containing_it(self):
+        wt_a, _ = self.make_worktree("codex/a")
+        (wt_a / "codex-b").mkdir()
+        self.commit_in(wt_a, "codex-b/file.txt")
+        run(["git", "merge", "-q", "--ff-only", "codex/a"], self.repo)
+        wt_b, art_b = self.make_worktree("codex/b")
+        completed = run([sys.executable, str(SCRIPT), "-C", str(wt_a), "remove", "codex-b", "--json"],
+                        self.repo, env=self.env, check=False)
+        self.assertEqual(completed.returncode, 0, completed.stdout)
+        self.assertTrue(wt_a.is_dir(), "the worktree containing ./codex-b was removed")
+        self.assertFalse(wt_b.exists())
+        self.assertFalse(art_b.exists())
+
+        # A bare word naming only a directory inside wt_a must not select wt_a.
+        (wt_a / "notes").mkdir()
+        completed = run([sys.executable, str(SCRIPT), "-C", str(wt_a), "remove", "notes", "--json"],
+                        self.repo, env=self.env, check=False)
+        self.assertTrue(wt_a.is_dir(), "bare word `notes` selected the worktree containing ./notes")
+        self.assertEqual(json.loads(completed.stdout).get("error_code"), "worktree_not_found")
+
+    def test_b2_prune_apply_reads_worktrees_inside_the_registry_lock(self):
+        original = agent_wt.registry_lock
+        racer = {}
+
+        @contextlib.contextmanager
+        def lock_after_concurrent_create(directory, **kwargs):
+            # A concurrent `create` finishes just before prune acquires the lock.
+            racer["worktree"], racer["artifact"] = self.make_worktree("codex/racer")
+            with original(directory, **kwargs):
+                yield
+
+        with mock.patch.object(agent_wt, "registry_lock", lock_after_concurrent_create):
+            agent_wt.cmd_prune(self.parsed("prune", "--apply", "--json"))
+        self.assertTrue(racer["artifact"].is_dir(), "prune deleted a worktree created before it took the lock")
+        self.assertIn(racer["worktree"], self.registry_paths())
+
+    @unittest.skipIf(os.name == "nt", "ordinary Win11 users cannot create directory symlinks")
+    def test_b3a_symlink_and_dotdot_cannot_redirect_artifact_deletion(self):
+        victim = self.base / "evil" / "_artifacts" / "demo" / "victim"
+        (victim / "sub").mkdir(parents=True)
+        (victim / "keep.txt").write_text("keep\n", encoding="utf-8")
+        worktree, artifact = self.make_worktree("codex/sym")
+        (self.artifacts / "codex-sym-link").symlink_to(victim, target_is_directory=True)
+        agent_wt.persist_artifact_root(worktree, self.artifacts / "codex-sym-link" / "sub" / "..")
+        completed, payload = self.cli("remove", "codex/sym", "--json", check=False)
+        self.assertTrue((victim / "keep.txt").is_file(), "deletion followed codex-sym-link/sub/..")
+        self.assertEqual(completed.returncode, 0, completed.stdout)
+        self.assertEqual(Path(payload["artifact_root"]), artifact)
+
+    @unittest.skipIf(os.name == "nt", "ordinary Win11 users cannot create directory symlinks")
+    def test_b3a_symlinked_repo_component_cannot_redirect_artifact_deletion(self):
+        # A symlinked <repo> component redirects every derived root.
+        self.artifacts.mkdir(parents=True)
+        outside = self.base / "outside" / "_artifacts" / "demo"
+        (outside / "codex-redirect").mkdir(parents=True)
+        (outside / "codex-redirect" / "keep.txt").write_text("keep\n", encoding="utf-8")
+        shutil.rmtree(self.artifacts)
+        self.artifacts.symlink_to(outside, target_is_directory=True)
+        legacy = self.repo.parent / "_worktrees" / "demo" / "codex-redirect"
+        run(["git", "worktree", "add", "-q", "-b", "codex/redirect", str(legacy)], self.repo)
+        completed, payload = self.cli("remove", "codex/redirect", "--force", "--json", check=False)
+        self.assertTrue((outside / "codex-redirect" / "keep.txt").is_file(),
+                        "deletion followed a symlinked _artifacts/<repo> component")
+        self.assertEqual(payload["error_code"], "artifact_root_unresolved")
+        self.assertTrue(legacy.is_dir())
+
+    def test_b3b_force_never_deletes_protected_artifact_directories(self):
+        run(["git", "branch", "develop"], self.repo)
+        cases = [("master", "master", ()), ("develop", "develop", ("--base", "develop")),
+                 ("codex/invest", "_investigations", ())]
+        for branch, directory, extra in cases:
+            with self.subTest(directory=directory):
+                worktree, _artifact = self.make_worktree(branch)
+                protected = self.artifacts / directory
+                protected.mkdir(parents=True, exist_ok=True)
+                (protected / "keep.txt").write_text("keep\n", encoding="utf-8")
+                agent_wt.persist_artifact_root(worktree, protected)
+                completed, payload = self.cli("remove", branch, "--force", *extra, "--json", check=False)
+                self.assertEqual(completed.returncode, 2, completed.stdout)
+                self.assertEqual(payload["error_code"], "artifact_root_unsafe")
+                self.assertTrue((protected / "keep.txt").is_file())
+                self.assertTrue(worktree.is_dir())
+
+    def test_b3c_remove_keeps_artifact_root_shared_with_a_live_sibling(self):
+        _worktree, artifact = self.make_worktree("codex/a-b")
+        (artifact / "eval.log").write_text("shared\n", encoding="utf-8")
+        sibling = self.base / "elsewhere" / "codex-a-b"
+        run(["git", "worktree", "add", "-q", "-b", "codex-a/b", str(sibling)], self.repo)
+        self.assertEqual(agent_wt.slugify("codex/a-b"), agent_wt.slugify("codex-a/b"))
+        completed, payload = self.cli("remove", "codex/a-b", "--force", "--json", check=False)
+        self.assertEqual(completed.returncode, 2, completed.stdout)
+        self.assertEqual(payload["error_code"], "artifact_root_unsafe")
+        self.assertIn("same artifact root", payload["error"])
+        self.assertTrue((artifact / "eval.log").is_file())
+
+    def test_b4_prune_never_deletes_the_base_branch_artifact_dir(self):
+        run(["git", "branch", "develop"], self.repo)
+        run(["git", "update-ref", "refs/remotes/origin/develop", "HEAD"], self.repo)
+        (self.artifacts / "develop").mkdir(parents=True)
+        for base in ("develop", "origin/develop"):
+            with self.subTest(base=base):
+                completed, payload = self.cli("prune", "--apply", "--base", base, "--json")
+                self.assertEqual(completed.returncode, 0)
+                self.assertTrue((self.artifacts / "develop").is_dir(), f"--base {base} deleted develop/")
+
+    def test_b5_prune_handles_worktree_deleted_with_rm_rf(self):
+        plain, plain_artifact = self.make_worktree("codex/rmrf")
+        (plain_artifact / "eval.log").write_text("x\n", encoding="utf-8")
+        noted, noted_artifact = self.make_worktree("codex/rmrf-noted")
+        (noted_artifact / "backlog-open.md").write_text("open\n", encoding="utf-8")
+        shutil.rmtree(plain)
+        shutil.rmtree(noted)
+        completed, payload = self.cli("prune", "--apply", "--json")
+        self.assertEqual(completed.returncode, 0, completed.stdout)
+        self.assertFalse(plain_artifact.exists(), "artifact of an rm -rf'd worktree was stranded")
+        self.assertTrue((noted_artifact / "backlog-open.md").is_file())
+        self.assertEqual(self.registry_paths(), {noted})
+
+    def test_b6_artifact_dir_accepts_file_paths_and_reports_missing_ones(self):
+        worktree, artifact = self.make_worktree("codex/file-path")
+        _completed, payload = self.cli("artifact-dir", "--path", str(worktree / "README.md"), "--json")
+        self.assertEqual(Path(payload["artifact_root"]), artifact)
+        completed, payload = self.cli("artifact-dir", "--path", str(worktree / "missing"), "--json", check=False)
+        self.assertEqual(completed.returncode, 2, completed.stderr)
+        self.assertEqual(payload["error_code"], "path_not_found")
+
+    def test_b6_remove_rejects_file_artifact_root_before_mutation(self):
+        worktree, artifact = self.make_worktree("codex/file-artifact")
+        artifact.rmdir()
+        artifact.write_text("not a directory\n", encoding="utf-8")
+        completed, payload = self.cli("remove", "codex/file-artifact", "--json", check=False)
+        self.assertEqual(completed.returncode, 2, completed.stdout + completed.stderr)
+        self.assertEqual(payload["error_code"], "artifact_root_unsafe")
+        self.assertTrue(worktree.is_dir())
+        self.assertTrue(self.branch_exists("codex/file-artifact"))
+
+    def test_b6_rmtree_failure_is_structured_and_retryable(self):
+        worktree, artifact = self.make_worktree("codex/rmtree")
+        with mock.patch.object(agent_wt.shutil, "rmtree", side_effect=PermissionError("synthetic")):
+            try:
+                payload, code = agent_wt.cmd_remove(self.parsed("remove", "codex/rmtree", "--json"))
+            except OSError as exc:
+                self.fail(f"raw OSError escaped remove: {exc!r}")
+        self.assertEqual((payload["status"], code), ("partial", 1))
+        self.assertFalse(worktree.exists())
+        self.assertIn(worktree, self.registry_paths(), "row must stay so prune can finish")
+
+        ok, ok_artifact = self.make_worktree("codex/rmtree-ok")
+        run(["git", "worktree", "remove", str(ok)], self.repo)
+        real_rmtree = shutil.rmtree
+
+        def fail_one(path, *a, **k):
+            if Path(path).name == "codex-rmtree":
+                raise PermissionError("synthetic")
+            return real_rmtree(path, *a, **k)
+
+        with mock.patch.object(agent_wt.shutil, "rmtree", side_effect=fail_one):
+            try:
+                payload, code = agent_wt.cmd_prune(self.parsed("prune", "--apply", "--json"))
+            except OSError as exc:
+                self.fail(f"raw OSError escaped prune: {exc!r}")
+        self.assertEqual(code, 1)
+        self.assertEqual([Path(item["path"]) for item in payload["failed_artifacts"]], [artifact])
+        self.assertFalse(ok_artifact.exists())
+        self.assertEqual(self.registry_paths(), {worktree})
+        completed, _payload = self.cli("prune", "--apply", "--json")
+        self.assertEqual(completed.returncode, 0)
+        self.assertFalse(artifact.exists())
+        self.assertEqual(self.registry_paths(), set())
+
+    def test_polish_prune_ignores_parents_of_corrupted_registry_roots(self):
+        worktree, _artifact = self.make_worktree("codex/corrupt")
+        unrelated = self.base / "unrelated"
+        (unrelated / "codex-merged").mkdir(parents=True)
+        run(["git", "branch", "codex/merged"], self.repo)
+        registry = agent_wt.load_registry()
+        registry["worktrees"][0]["artifact_root"] = str(unrelated / "x")
+        agent_wt.save_registry(registry)
+        run(["git", "worktree", "remove", str(worktree)], self.repo)
+        _completed, payload = self.cli("prune", "--json")
+        scanned = [item["path"] for key in ("orphaned_artifacts", "blocked_artifacts", "untracked_artifacts")
+                   for item in payload[key]]
+        self.assertFalse([path for path in scanned if Path(path).is_relative_to(unrelated)], scanned)
+
+    def test_polish_prune_apply_drops_rows_without_worktree_path(self):
+        registry = agent_wt.load_registry()
+        registry["worktrees"].append({"git_common_dir": str((self.repo / ".git").resolve()),
+                                      "worktree_path": None, "branch": "lost", "created_at": ""})
+        agent_wt.save_registry(registry)
+        _completed, payload = self.cli("prune", "--json")
+        self.assertEqual(len(payload["stale_registry_entries"]), 1)
+        self.cli("prune", "--apply", "--json")
+        self.assertEqual(agent_wt.load_registry()["worktrees"], [])
+
+    def test_polish_create_rejects_layout_with_non_canonical_artifact_root(self):
+        before = run(["git", "worktree", "list", "--porcelain"], self.repo).stdout
+        completed, payload = self.cli(
+            "create", "codex/nested-root", "--root", str(self.base / "data" / "_worktrees" / "sub"),
+            "--min-free-gib", "0", "--json", check=False,
+        )
+        self.assertEqual(completed.returncode, 2, completed.stdout)
+        self.assertEqual(payload["error_code"], "artifact_root_invalid")
+        self.assertEqual(run(["git", "worktree", "list", "--porcelain"], self.repo).stdout, before)
+
+    def test_polish_unmerged_hint_names_the_requested_base(self):
+        run(["git", "branch", "develop"], self.repo)
+        worktree, _artifact = self.make_worktree("codex/hint")
+        self.commit_in(worktree, "ahead.txt")
+        _completed, payload = self.cli("remove", "codex/hint", "--base", "develop", "--json", check=False)
+        message = next(item["message"] for item in payload["guards"]["blockers"]
+                       if item["kind"] == "unmerged_commits")
+        self.assertIn("--base origin/develop", message)
+
+    def test_polish_remove_deletes_branch_merged_into_base_ahead_of_head(self):
+        worktree, _artifact = self.make_worktree("codex/ahead")
+        self.commit_in(worktree, "ahead.txt")
+        run(["git", "branch", "integration", "codex/ahead"], self.repo)
+        completed, payload = self.cli("remove", "codex/ahead", "--base", "integration", "--json")
+        self.assertEqual(completed.returncode, 0, completed.stdout)
+        self.assertTrue(payload["branch_deleted"], payload["warnings"])
+        self.assertFalse(self.branch_exists("codex/ahead"))
 
     def test_cli_rejects_unsupported_mutations_without_writes(self):
         before_worktrees = run(["git", "worktree", "list", "--porcelain"], self.repo).stdout

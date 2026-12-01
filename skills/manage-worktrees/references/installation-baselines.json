@@ -211,6 +211,32 @@
         "scripts/install_skill.py": "698fcedd25f93593f50e31ff7445a26fc2e435dbbd227d2e2161ecfb1577ca10",
         "tests/test_agent_wt.py": "7a24cb83a3bbb059d2a4eebaad1ad444c88abbab69b851dfa85e9ca89d791799"
       }
+    },
+    {
+      "commit": "1a3ac49843884c8c6af2b2c7e4f7b41fcaba4385",
+      "files": {
+        "SKILL.md": "854ecad1177405c6778873663cb7165bd3e588b685bc122fc2170d82b085661d",
+        "agents/openai.yaml": "00eda7081742c98875cd4932fb079543df9a05628e2824d72e08c50720537966",
+        "references/adapters.md": "962184a8ffb4e69ab11edf110dc925ffb1ff4c9187c2ab9998e19c5181733ed6",
+        "references/installation-baselines.json": "34d6761b53a6ed67fc61d63e479ee95615ddd6ec0ee4b94cc8f21401e8915cf7",
+        "references/policies.md": "a3ae4af44546f4d539f81a047bb4a979f8f633dda56feafd6d4f41b49ed38d71",
+        "scripts/agent_wt.py": "fa0fe09f6cd03f805bc40193fd31bdb7ec9d4130bfd4ed4b9a134e8988427683",
+        "scripts/install_skill.py": "698fcedd25f93593f50e31ff7445a26fc2e435dbbd227d2e2161ecfb1577ca10",
+        "tests/test_agent_wt.py": "7a24cb83a3bbb059d2a4eebaad1ad444c88abbab69b851dfa85e9ca89d791799"
+      }
+    },
+    {
+      "commit": "229e18941b9bc0ba4a575df56796b075dec3ab0f",
+      "files": {
+        "SKILL.md": "854ecad1177405c6778873663cb7165bd3e588b685bc122fc2170d82b085661d",
+        "agents/openai.yaml": "00eda7081742c98875cd4932fb079543df9a05628e2824d72e08c50720537966",
+        "references/adapters.md": "962184a8ffb4e69ab11edf110dc925ffb1ff4c9187c2ab9998e19c5181733ed6",
+        "references/installation-baselines.json": "34d6761b53a6ed67fc61d63e479ee95615ddd6ec0ee4b94cc8f21401e8915cf7",
+        "references/policies.md": "a3ae4af44546f4d539f81a047bb4a979f8f633dda56feafd6d4f41b49ed38d71",
+        "scripts/agent_wt.py": "1a5581208b5cb2be80e4c289909a383071a21a9021f0012546e1b45016110b8b",
+        "scripts/install_skill.py": "698fcedd25f93593f50e31ff7445a26fc2e435dbbd227d2e2161ecfb1577ca10",
+        "tests/test_agent_wt.py": "c3e2e41a601aa0aed9b758dea60404c92c7cdc43b40cf1ff717fd82e349a7af1"
+      }
     }
   ]
 }

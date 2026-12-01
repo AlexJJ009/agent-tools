@@ -149,6 +149,17 @@ class AgentWtTests(unittest.TestCase):
         self.assertFalse(target.exists())
         self.assertFalse(agent_wt.is_within(target, self.repo))
 
+    def test_create_from_linked_worktree_anchors_layout_on_main_checkout(self):
+        _completed, first = self.cli("create", "codex/first", "--min-free-gib", "0", "--json")
+        linked = Path(first["worktree_path"])
+        _completed, payload = self.cli(
+            "create", "codex/second", "--dry-run", "--min-free-gib", "0", "--json", cwd=linked
+        )
+        self.assertEqual(Path(payload["worktree_path"]),
+                         (self.repo.parent / "_worktrees" / "demo" / "codex-second").resolve())
+        self.assertEqual(Path(payload["artifact_root"]),
+                         (self.repo.parent / "_artifacts" / "demo" / "codex-second").resolve())
+
     def test_path_policy_precedence_is_cli_repository_user_then_sibling(self):
         user_policy = self.base / "user-policy.json"
         user_root = self.base / "user-root"

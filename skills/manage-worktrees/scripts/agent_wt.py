@@ -338,6 +338,14 @@ def slugify(value: str) -> str:
     return slug
 
 
+def primary_root(repo: RepoInfo) -> Path:
+    """Return the main worktree; path policy is anchored there, not on a linked worktree."""
+    # ``git worktree list`` always reports the main worktree first.
+    if repo.worktrees and repo.worktrees[0].get("path"):
+        return Path(repo.worktrees[0]["path"]).resolve()
+    return repo.root
+
+
 def repo_name(repo: RepoInfo) -> str:
     if repo.remote:
         tail = repo.remote.rstrip("/").rsplit("/", 1)[-1]
@@ -346,7 +354,7 @@ def repo_name(repo: RepoInfo) -> str:
         name = tail.removesuffix(".git")
         if name:
             return slugify(name)
-    return slugify(repo.root.name)
+    return slugify(primary_root(repo).name)
 
 
 def read_json_object(path: Path, *, code: str) -> dict[str, Any]:
@@ -374,14 +382,15 @@ def path_policy(repo: RepoInfo, root_override: Path | None) -> tuple[Path, str]:
     if root_override is not None:
         return root_override.expanduser().resolve(), "cli"
 
-    repository_policy = repo.root / ".agent-wt.json"
+    main_root = primary_root(repo)
+    repository_policy = main_root / ".agent-wt.json"
     if repository_policy.is_file():
         value = read_json_object(repository_policy, code="repository_policy_invalid")
         configured = value.get("worktree_root")
         if configured:
             candidate = Path(str(configured)).expanduser()
             if not candidate.is_absolute():
-                candidate = repo.root / candidate
+                candidate = main_root / candidate
             return candidate.resolve(), "repository"
 
     user_policy = user_policy_path()
@@ -400,7 +409,7 @@ def path_policy(repo: RepoInfo, root_override: Path | None) -> tuple[Path, str]:
     configured = os.environ.get("AGENT_WT_ROOT")
     if configured:
         return Path(configured).expanduser().resolve(), "environment"
-    return repo.root.parent / "_worktrees", "external_sibling_default"
+    return main_root.parent / "_worktrees", "external_sibling_default"
 
 
 def default_roots(repo: RepoInfo, branch: str, root_override: Path | None) -> dict[str, Any]:
@@ -791,7 +800,7 @@ def create_plan(args: argparse.Namespace, repo: RepoInfo) -> dict[str, Any]:
     validate_branch(repo, args.branch)
     roots = default_roots(repo, args.branch, args.root)
     target = roots["worktree"].resolve()
-    if is_within(target, repo.root):
+    if is_within(target, repo.root) or is_within(target, primary_root(repo)):
         raise AgentWtError(f"refusing worktree inside repository: {target}", "target_inside_repository")
     if target.exists():
         raise AgentWtError(f"target already exists: {target}", "target_exists")

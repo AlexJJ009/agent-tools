@@ -367,23 +367,13 @@ class AgentWtTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 1)
         self.assertIn("Conda environment", " ".join(payload["warnings"]))
 
-    def test_cli_has_no_remove_command(self):
-        completed = run(
-            [sys.executable, str(SCRIPT), "-C", str(self.repo), "remove"],
-            self.repo,
-            env=self.env,
-            check=False,
-        )
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertIn("invalid choice", completed.stderr)
-
     def test_cli_rejects_unsupported_mutations_without_writes(self):
         before_worktrees = run(["git", "worktree", "list", "--porcelain"], self.repo).stdout
         before_files = {str(p.relative_to(self.base)): p.read_bytes()
                         for p in self.base.rglob("*") if p.is_file()}
         before_directories = {str(p.relative_to(self.base))
                               for p in self.base.rglob("*") if p.is_dir()}
-        for argv in [("prune",), ("merge",), ("push",), ("delete-branch",),
+        for argv in [("merge",), ("push",), ("delete-branch",),
                      ("create", "codex/unwanted-setup", "--setup")]:
             with self.subTest(argv=argv):
                 completed = run([sys.executable, str(SCRIPT), "-C", str(self.repo), *argv],

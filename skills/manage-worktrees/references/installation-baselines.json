@@ -237,6 +237,45 @@
         "scripts/install_skill.py": "698fcedd25f93593f50e31ff7445a26fc2e435dbbd227d2e2161ecfb1577ca10",
         "tests/test_agent_wt.py": "c3e2e41a601aa0aed9b758dea60404c92c7cdc43b40cf1ff717fd82e349a7af1"
       }
+    },
+    {
+      "commit": "ff373eb395d9d82d09f6338f7064250d55380f14",
+      "files": {
+        "SKILL.md": "854ecad1177405c6778873663cb7165bd3e588b685bc122fc2170d82b085661d",
+        "agents/openai.yaml": "00eda7081742c98875cd4932fb079543df9a05628e2824d72e08c50720537966",
+        "references/adapters.md": "962184a8ffb4e69ab11edf110dc925ffb1ff4c9187c2ab9998e19c5181733ed6",
+        "references/installation-baselines.json": "889738316beafcfc4d7fa4f6fcde13cc863735cbfaf052ab215e05a041136f68",
+        "references/policies.md": "a3ae4af44546f4d539f81a047bb4a979f8f633dda56feafd6d4f41b49ed38d71",
+        "scripts/agent_wt.py": "1a5581208b5cb2be80e4c289909a383071a21a9021f0012546e1b45016110b8b",
+        "scripts/install_skill.py": "698fcedd25f93593f50e31ff7445a26fc2e435dbbd227d2e2161ecfb1577ca10",
+        "tests/test_agent_wt.py": "c3e2e41a601aa0aed9b758dea60404c92c7cdc43b40cf1ff717fd82e349a7af1"
+      }
+    },
+    {
+      "commit": "23c051c1e49e56c720a57dc8f2575a6eb658ee2a",
+      "files": {
+        "SKILL.md": "854ecad1177405c6778873663cb7165bd3e588b685bc122fc2170d82b085661d",
+        "agents/openai.yaml": "00eda7081742c98875cd4932fb079543df9a05628e2824d72e08c50720537966",
+        "references/adapters.md": "962184a8ffb4e69ab11edf110dc925ffb1ff4c9187c2ab9998e19c5181733ed6",
+        "references/installation-baselines.json": "889738316beafcfc4d7fa4f6fcde13cc863735cbfaf052ab215e05a041136f68",
+        "references/policies.md": "a3ae4af44546f4d539f81a047bb4a979f8f633dda56feafd6d4f41b49ed38d71",
+        "scripts/agent_wt.py": "27f27f36387ef37d2de2837b5b65935a926c80c8d409bae54a1cfe61a5b597db",
+        "scripts/install_skill.py": "698fcedd25f93593f50e31ff7445a26fc2e435dbbd227d2e2161ecfb1577ca10",
+        "tests/test_agent_wt.py": "2213c7d6f86e6e881ca1db6ade8404f6ab03c1e9f67caa70a590ed69bb1f7912"
+      }
+    },
+    {
+      "commit": "043862fa5daa848eae0946a97c90b469437a090f",
+      "files": {
+        "SKILL.md": "d2869e3d1fd898e0b87e1582c9f2d486ce9eb5bfbfa38db69de44bb432eee6e6",
+        "agents/openai.yaml": "00eda7081742c98875cd4932fb079543df9a05628e2824d72e08c50720537966",
+        "references/adapters.md": "962184a8ffb4e69ab11edf110dc925ffb1ff4c9187c2ab9998e19c5181733ed6",
+        "references/installation-baselines.json": "889738316beafcfc4d7fa4f6fcde13cc863735cbfaf052ab215e05a041136f68",
+        "references/policies.md": "109817e71b71b6fe146e0fb2f7309e755fa4b1990e8de34ed29e4b1053d2f20d",
+        "scripts/agent_wt.py": "27f27f36387ef37d2de2837b5b65935a926c80c8d409bae54a1cfe61a5b597db",
+        "scripts/install_skill.py": "698fcedd25f93593f50e31ff7445a26fc2e435dbbd227d2e2161ecfb1577ca10",
+        "tests/test_agent_wt.py": "2213c7d6f86e6e881ca1db6ade8404f6ab03c1e9f67caa70a590ed69bb1f7912"
+      }
     }
   ]
 }

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Agent-safe Git workspace inspection and worktree creation.
+"""Agent-safe Git workspace inspection and managed worktree lifecycle.
 
-The CLI intentionally excludes removal, merge, push, and arbitrary project
-hooks. It uses only the Python standard library and Git.
+The CLI creates, resolves, guards removal of, and prunes managed worktrees
+together with their external artifact roots and registry records. It never
+merges, pushes, or runs project hooks. It uses only the Python standard
+library and Git.
 """
 
 from __future__ import annotations
@@ -11,6 +13,8 @@ import argparse
 import contextlib
 import dataclasses
 import datetime as dt
+import enum
+import fnmatch
 import hashlib
 import json
 import ntpath
@@ -26,12 +30,18 @@ from pathlib import Path
 from typing import Any, Iterator, Sequence
 
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 OUTPUT_SCHEMA_VERSION = 1
 DEFAULT_MIN_FREE_GIB = 2.0
 DEFAULT_SCAN_SECONDS = 8.0
 DEFAULT_SCAN_FILES = 200_000
 REGISTRY_VERSION = 1
+ARTIFACT_ROOT_CONFIG_KEY = "agent-wt.artifactRoot"
+# Lower-cased filename patterns for durable records that must be archived
+# before an artifact root may be deleted.
+DURABLE_ARTIFACT_PATTERNS = ("backlog-*.md", "adr*.md", "*.patch")
+PRIMARY_BRANCH_CANDIDATES = ("main", "master")
+PROTECTED_ARTIFACT_NAMES = {"main", "master", "_investigations"}
 
 SKIP_DIRS = {
     ".git",
@@ -137,15 +147,20 @@ def run(
     env: dict[str, str] | None = None,
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
-    completed = subprocess.run(
-        list(argv),
-        cwd=str(cwd) if cwd else None,
-        env=env,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
+    try:
+        completed = subprocess.run(
+            list(argv),
+            cwd=str(cwd) if cwd else None,
+            env=env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        if cwd is not None and not Path(cwd).is_dir():
+            raise AgentWtError(f"working directory is not a directory: {cwd}", "cwd_unavailable") from exc
+        raise
     if check and completed.returncode != 0:
         detail = completed.stderr.strip() or completed.stdout.strip()
         raise AgentWtError(
@@ -338,6 +353,14 @@ def slugify(value: str) -> str:
     return slug
 
 
+def primary_root(repo: RepoInfo) -> Path:
+    """Return the main worktree; path policy is anchored there, not on a linked worktree."""
+    # ``git worktree list`` always reports the main worktree first.
+    if repo.worktrees and repo.worktrees[0].get("path"):
+        return Path(repo.worktrees[0]["path"]).resolve()
+    return repo.root
+
+
 def repo_name(repo: RepoInfo) -> str:
     if repo.remote:
         tail = repo.remote.rstrip("/").rsplit("/", 1)[-1]
@@ -346,7 +369,7 @@ def repo_name(repo: RepoInfo) -> str:
         name = tail.removesuffix(".git")
         if name:
             return slugify(name)
-    return slugify(repo.root.name)
+    return slugify(primary_root(repo).name)
 
 
 def read_json_object(path: Path, *, code: str) -> dict[str, Any]:
@@ -374,14 +397,15 @@ def path_policy(repo: RepoInfo, root_override: Path | None) -> tuple[Path, str]:
     if root_override is not None:
         return root_override.expanduser().resolve(), "cli"
 
-    repository_policy = repo.root / ".agent-wt.json"
+    main_root = primary_root(repo)
+    repository_policy = main_root / ".agent-wt.json"
     if repository_policy.is_file():
         value = read_json_object(repository_policy, code="repository_policy_invalid")
         configured = value.get("worktree_root")
         if configured:
             candidate = Path(str(configured)).expanduser()
             if not candidate.is_absolute():
-                candidate = repo.root / candidate
+                candidate = main_root / candidate
             return candidate.resolve(), "repository"
 
     user_policy = user_policy_path()
@@ -400,7 +424,7 @@ def path_policy(repo: RepoInfo, root_override: Path | None) -> tuple[Path, str]:
     configured = os.environ.get("AGENT_WT_ROOT")
     if configured:
         return Path(configured).expanduser().resolve(), "environment"
-    return repo.root.parent / "_worktrees", "external_sibling_default"
+    return main_root.parent / "_worktrees", "external_sibling_default"
 
 
 def default_roots(repo: RepoInfo, branch: str, root_override: Path | None) -> dict[str, Any]:
@@ -614,6 +638,447 @@ def registry_entry(path: Path) -> dict[str, Any] | None:
     return None
 
 
+def unregister_unlocked(worktree_paths: set[str], data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Drop rows for the given resolved worktree paths; caller holds the registry lock."""
+    rows = [item for item in data["worktrees"] if resolved_text(item.get("worktree_path")) in worktree_paths]
+    return drop_rows_unlocked(rows, data)
+
+
+def drop_rows_unlocked(rows: list[dict[str, Any]], data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Drop these exact row objects from ``data``; caller holds the registry lock."""
+    ids = {id(row) for row in rows}
+    removed = [item for item in data["worktrees"] if id(item) in ids]
+    if removed:
+        data["worktrees"] = [item for item in data["worktrees"] if id(item) not in ids]
+        save_registry(data)
+    return removed
+
+
+def resolved_text(raw: Any) -> str | None:
+    if not raw:
+        return None
+    try:
+        return str(Path(str(raw)).resolve())
+    except (OSError, RuntimeError):
+        return None
+
+
+def registry_rows_for_repo(repo: RepoInfo, data: dict[str, Any]) -> list[dict[str, Any]]:
+    common = str(repo.common_dir)
+    return [item for item in data["worktrees"] if resolved_text(item.get("git_common_dir")) == common]
+
+
+def is_stale_registry_row(row: dict[str, Any], live_paths: set[str]) -> bool:
+    """A row is stale when its worktree is gone from disk or from Git's worktree list."""
+    path = resolved_text(row.get("worktree_path"))
+    return path is None or not Path(path).is_dir() or path not in live_paths
+
+
+def live_worktrees(repo: RepoInfo) -> list[dict[str, Any]]:
+    """Worktrees that still exist on disk; Git keeps listing an ``rm -rf``'d one as prunable."""
+    return [
+        item for item in repo.worktrees
+        if item.get("path") and not item.get("prunable") and Path(item["path"]).is_dir()
+    ]
+
+
+def live_worktree_paths(repo: RepoInfo) -> set[str]:
+    return {str(Path(item["path"]).resolve()) for item in live_worktrees(repo)}
+
+
+def stale_registry_rows(repo: RepoInfo, data: dict[str, Any]) -> list[dict[str, Any]]:
+    live = live_worktree_paths(repo)
+    return [row for row in registry_rows_for_repo(repo, data) if is_stale_registry_row(row, live)]
+
+
+def worktree_config_file(worktree: Path) -> Path:
+    """Per-worktree config file, the same one ``git config --worktree`` uses.
+
+    Writing it with ``--file`` keeps the value per worktree without turning on
+    ``extensions.worktreeConfig`` for the whole repository.
+    """
+    git_dir = git(worktree, "rev-parse", "--absolute-git-dir").stdout.strip()
+    return Path(git_dir).resolve() / "config.worktree"
+
+
+def persist_artifact_root(worktree: Path, artifact_root: Path) -> Path:
+    config = worktree_config_file(worktree)
+    git(worktree, "config", "--file", str(config), ARTIFACT_ROOT_CONFIG_KEY, str(artifact_root))
+    return config
+
+
+def persisted_artifact_root(worktree: Path) -> Path | None:
+    if not worktree.is_dir():
+        return None
+    try:
+        config = worktree_config_file(worktree)
+    except AgentWtError:
+        return None
+    if not config.is_file():
+        return None
+    result = git(worktree, "config", "--file", str(config), "--get", ARTIFACT_ROOT_CONFIG_KEY, check=False)
+    value = result.stdout.strip()
+    return Path(value) if result.returncode == 0 and value else None
+
+
+def artifact_root_problem(path: Path, repo: RepoInfo) -> str | None:
+    """Return why ``path`` is not a canonical ``_artifacts/<repo>/<slug>`` root, or None.
+
+    Every path that artifact-dir prints, remove deletes, or prune deletes
+    passes this check; ``--force`` never bypasses it.
+    """
+    if not path.is_absolute():
+        return "path is not absolute"
+    if ".." in path.parts:
+        return "path contains a '..' component"
+    name = repo_name(repo)
+    if path.parent.parent.name != "_artifacts" or path.parent.name != name:
+        return f"path is not shaped _artifacts/{name}/<slug>"
+    for component in (path, path.parent, path.parent.parent):
+        if component.is_symlink():
+            return f"path component is a symlink: {component}"
+    resolved = path.resolve()
+    if "_worktrees" in resolved.parts:
+        return "path lies inside a _worktrees tree"
+    if resolved.parent.parent.name != "_artifacts" or resolved.parent.name != name:
+        return f"path is not shaped _artifacts/{name}/<slug>"
+    if resolved.name in {"", ".", ".."}:
+        return "path has no slug component"
+    for item in repo.worktrees:
+        if item.get("path") and is_within(resolved, Path(item["path"])):
+            return f"path lies inside worktree {item['path']}"
+    return None
+
+
+@dataclasses.dataclass(frozen=True)
+class ArtifactResolution:
+    worktree: Path
+    branch: str | None
+    artifact_root: Path
+    source: str
+    rejected: tuple[dict[str, str], ...]
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "worktree_path": str(self.worktree),
+            "branch": self.branch,
+            "artifact_root": str(self.artifact_root),
+            "artifact_root_source": self.source,
+            "artifact_root_exists": self.artifact_root.is_dir(),
+            "rejected_candidates": list(self.rejected),
+        }
+
+
+def resolve_artifact_root(
+    repo: RepoInfo,
+    worktree: Path,
+    branch: str | None,
+    registry: dict[str, Any] | None = None,
+) -> ArtifactResolution:
+    """Resolve a worktree's canonical artifact root.
+
+    Order: per-worktree config written by ``create``, then the registry row,
+    then derivation from the main checkout's path policy and the branch slug,
+    so worktrees created before this key existed resolve without migration.
+    """
+    worktree = worktree.resolve()
+    rejected: list[dict[str, str]] = []
+    candidates: list[tuple[str, Path | None]] = [("worktree_config", persisted_artifact_root(worktree))]
+    data = registry if registry is not None else load_registry()
+    target = str(worktree)
+    row = next((item for item in data["worktrees"] if resolved_text(item.get("worktree_path")) == target), None)
+    candidates.append(("registry", Path(row["artifact_root"]) if row and row.get("artifact_root") else None))
+    if branch:
+        candidates.append(("derived", default_roots(repo, branch, None)["artifact_root"]))
+    for source, candidate in candidates:
+        if candidate is None:
+            continue
+        problem = artifact_root_problem(candidate, repo)
+        if problem is None:
+            return ArtifactResolution(worktree, branch, candidate.resolve(), source, tuple(rejected))
+        rejected.append({"source": source, "path": str(candidate), "reason": problem})
+    detail = "; ".join(f"{item['source']}: {item['path']} ({item['reason']})" for item in rejected)
+    raise AgentWtError(
+        f"cannot resolve a canonical artifact root for {worktree}"
+        + (f": {detail}" if detail else " (detached HEAD and no recorded root)"),
+        "artifact_root_unresolved",
+    )
+
+
+def durable_artifacts(root: Path) -> list[str]:
+    """List files under ``root`` that look like unarchived backlog/ADR/patch records."""
+    if not root.is_dir() or root.is_symlink():
+        return []
+    found: list[str] = []
+    for current, _dirs, files in os.walk(root):
+        for name in files:
+            lowered = name.lower()
+            if any(fnmatch.fnmatchcase(lowered, pattern) for pattern in DURABLE_ARTIFACT_PATTERNS):
+                found.append(str((Path(current) / name).relative_to(root)))
+    return sorted(found)
+
+
+def default_base(repo: RepoInfo) -> str:
+    for name in PRIMARY_BRANCH_CANDIDATES:
+        if branch_exists(repo, name):
+            return name
+    result = git(repo.root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD", check=False)
+    if result.returncode == 0 and result.stdout.strip():
+        return result.stdout.strip()
+    raise AgentWtError("cannot resolve a default base (no main, master or origin/HEAD); pass --base", "base_not_found")
+
+
+def resolve_base(repo: RepoInfo, base: str | None) -> tuple[str, str]:
+    name = base or default_base(repo)
+    result = git(repo.root, "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}", check=False)
+    if result.returncode != 0:
+        raise AgentWtError(f"base does not resolve to a commit: {name}", "base_not_found")
+    return name, result.stdout.strip()
+
+
+def base_branch_names(repo: RepoInfo, base: str) -> set[str]:
+    """The base as given and as a branch name with any ``refs/remotes/<remote>/`` stripped."""
+    names = {base}
+    full = git(repo.root, "rev-parse", "--symbolic-full-name", base, check=False).stdout.strip()
+    if full.startswith("refs/heads/"):
+        names.add(full.removeprefix("refs/heads/"))
+    elif full.startswith("refs/remotes/"):
+        names.add(full.split("/", 3)[3] if full.count("/") >= 3 else full)
+    return names
+
+
+def protected_artifact_names(repo: RepoInfo, base: str) -> set[str]:
+    """Artifact directory names that remove and prune never delete, even with --force."""
+    protected = set(PROTECTED_ARTIFACT_NAMES)
+    primary = repo.worktrees[0].get("branch") if repo.worktrees else None
+    for name in {*base_branch_names(repo, base), *([primary] if primary else [])}:
+        with contextlib.suppress(AgentWtError):
+            protected.add(slugify(name))
+    return protected
+
+
+def is_protected_artifact_name(name: str, protected: set[str]) -> bool:
+    return name in protected or name.startswith("_")
+
+
+def is_ancestor(repo: RepoInfo, commit: str, base_sha: str) -> bool:
+    return git(repo.root, "merge-base", "--is-ancestor", commit, base_sha, check=False).returncode == 0
+
+
+def processes_in(worktree: Path, *, proc_root: Path = Path("/proc")) -> tuple[list[dict[str, Any]], bool]:
+    """Find other processes whose cwd is the worktree or below it.
+
+    Returns ``(hits, checked)``; ``checked`` is False where ``/proc`` is absent.
+    Processes whose cwd link is unreadable (other users) are not visible.
+    """
+    if not proc_root.is_dir():
+        return [], False
+    target = str(worktree.resolve())
+    hits: list[dict[str, Any]] = []
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        try:
+            cwd = os.readlink(entry / "cwd")
+        except OSError:
+            continue
+        cwd = cwd.removesuffix(" (deleted)")
+        if cwd == target or cwd.startswith(target.rstrip(os.sep) + os.sep):
+            try:
+                command = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+            except OSError:
+                command = ""
+            hits.append({"pid": int(entry.name), "cwd": cwd, "command": command[:200]})
+    return sorted(hits, key=lambda item: item["pid"]), True
+
+
+class BlockerKind(str, enum.Enum):
+    PROCESS_CWD = "process_cwd"
+    CALLER_CWD = "caller_cwd"
+    DIRTY_WORKTREE = "dirty_worktree"
+    UNMERGED_COMMITS = "unmerged_commits"
+    UNARCHIVED_ARTIFACTS = "unarchived_artifacts"
+
+
+@dataclasses.dataclass(frozen=True)
+class RemovalBlocker:
+    kind: BlockerKind
+    message: str
+    details: tuple[str, ...] = ()
+
+    def to_json(self) -> dict[str, Any]:
+        return {"kind": self.kind.value, "message": self.message, "details": list(self.details)}
+
+
+@dataclasses.dataclass(frozen=True)
+class RemovalGuardResult:
+    """All removal invariants, evaluated before anything is touched."""
+
+    blockers: tuple[RemovalBlocker, ...]
+    notes: tuple[str, ...] = ()
+
+    @property
+    def blocked(self) -> bool:
+        return bool(self.blockers)
+
+    def kinds(self) -> set[BlockerKind]:
+        return {blocker.kind for blocker in self.blockers}
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "blocked": self.blocked,
+            "blockers": [blocker.to_json() for blocker in self.blockers],
+            "notes": list(self.notes),
+        }
+
+
+def check_removal_guards(
+    repo: RepoInfo,
+    worktree: Path,
+    commit: str,
+    base: tuple[str, str],
+    artifact_root: Path | None,
+    *,
+    keep_artifacts: bool,
+    proc_root: Path = Path("/proc"),
+) -> RemovalGuardResult:
+    blockers: list[RemovalBlocker] = []
+    notes: list[str] = []
+
+    hits, checked = processes_in(worktree, proc_root=proc_root)
+    if not checked:
+        notes.append("process cwd guard unavailable on this platform (/proc absent)")
+    if hits:
+        blockers.append(RemovalBlocker(
+            BlockerKind.PROCESS_CWD,
+            f"{len(hits)} process(es) have their working directory inside the worktree",
+            tuple(f"pid {item['pid']} cwd={item['cwd']} {item['command']}".rstrip() for item in hits),
+        ))
+    try:
+        caller = Path.cwd().resolve()
+    except OSError:
+        caller = None
+    if caller is not None and is_within(caller, worktree):
+        blockers.append(RemovalBlocker(
+            BlockerKind.CALLER_CWD,
+            "the calling process is running inside the worktree; run remove from another directory",
+            (str(caller),),
+        ))
+
+    if worktree.is_dir():
+        status = git(worktree, "status", "--porcelain=v1", "--untracked-files=normal").stdout
+        if status:
+            blockers.append(RemovalBlocker(
+                BlockerKind.DIRTY_WORKTREE,
+                "worktree has uncommitted or untracked changes",
+                tuple(status.splitlines()[:50]),
+            ))
+    else:
+        notes.append("worktree directory is already missing; dirty check skipped")
+
+    base_name, base_sha = base
+    if not is_ancestor(repo, commit, base_sha):
+        remote_hint = base_name if base_name.startswith("origin/") else f"origin/{base_name}"
+        blockers.append(RemovalBlocker(
+            BlockerKind.UNMERGED_COMMITS,
+            f"{commit[:12]} is not merged into base {base_name} ({base_sha[:12]}); "
+            f"if the local base is stale, pass --base {remote_hint}",
+            (commit,),
+        ))
+
+    if artifact_root is not None and not keep_artifacts:
+        durable = durable_artifacts(artifact_root)
+        if durable:
+            blockers.append(RemovalBlocker(
+                BlockerKind.UNARCHIVED_ARTIFACTS,
+                f"artifact root {artifact_root} holds unarchived backlog/ADR/patch files; "
+                "archive them, or pass --keep-artifacts (or --force to delete them)",
+                tuple(durable),
+            ))
+    return RemovalGuardResult(tuple(blockers), tuple(notes))
+
+
+def resolve_removal_target(repo: RepoInfo, target: str, cwd: Path) -> dict[str, Any]:
+    """Match a branch name, worktree path, or worktree slug to one linked worktree."""
+    records = [item for item in repo.worktrees if item.get("path")]
+    if not records:
+        raise AgentWtError("repository reports no worktrees", "worktree_not_found")
+    primary = records[0]
+
+    candidate = Path(target).expanduser()
+    if not candidate.is_absolute():
+        candidate = cwd / candidate
+    candidate = candidate.resolve()
+    separators = {os.sep, "/"} | ({os.altsep} if os.altsep else set())
+    path_like = (Path(target).is_absolute() or target.startswith((".", "~"))
+                 or any(sep in target for sep in separators))
+
+    def by_containing_path() -> list[dict[str, Any]]:
+        # Only an explicit path may name a worktree by a file inside it; a bare
+        # word such as `codex-b` must never select the worktree it sits in.
+        if not path_like or not candidate.exists():
+            return []
+        containing = [item for item in records if is_within(candidate, Path(item["path"]))]
+        containing.sort(key=lambda item: len(Path(item["path"]).resolve().parts), reverse=True)
+        return containing[:1]
+
+    strategies = (
+        lambda: [item for item in records if item.get("branch") == target],
+        lambda: [item for item in records if Path(item["path"]).resolve() == candidate],
+        lambda: [item for item in records
+                 if Path(item["path"]).name == target or (item.get("branch") and slugify(item["branch"]) == target)],
+        by_containing_path,
+    )
+    for strategy in strategies:
+        matches = strategy()
+        if len(matches) > 1:
+            raise AgentWtError(
+                f"{target!r} matches several worktrees: " + ", ".join(item["path"] for item in matches),
+                "worktree_ambiguous",
+            )
+        if matches:
+            if matches[0] is primary:
+                raise AgentWtError(
+                    f"refusing to remove the primary checkout: {primary['path']}", "primary_checkout"
+                )
+            return matches[0]
+    raise AgentWtError(f"no linked worktree matches {target!r}", "worktree_not_found")
+
+
+def remove_artifact_root(path: Path, repo: RepoInfo, protected: set[str]) -> None:
+    problem = artifact_root_problem(path, repo)
+    if problem is None and is_protected_artifact_name(path.name, protected):
+        problem = "directory name is protected"
+    if problem is not None:
+        raise AgentWtError(f"refusing to delete artifact root {path}: {problem}", "artifact_root_unsafe")
+    try:
+        shutil.rmtree(path)
+    except OSError as exc:
+        raise AgentWtError(f"could not fully delete artifact root {path}: {exc}", "artifact_delete_failed") from exc
+
+
+def artifact_deletion_problem(
+    repo: RepoInfo,
+    worktree: Path,
+    artifact_root: Path,
+    protected: set[str],
+    registry: dict[str, Any],
+) -> str | None:
+    """Non-overridable reasons ``remove`` must not delete this artifact root."""
+    if artifact_root.exists() and not artifact_root.is_dir():
+        return "artifact root exists and is not a directory"
+    if is_protected_artifact_name(artifact_root.name, protected):
+        return f"artifact directory name {artifact_root.name!r} is protected"
+    for item in repo.worktrees:
+        other = Path(item.get("path", "")).resolve()
+        if not item.get("path") or other == worktree:
+            continue
+        with contextlib.suppress(AgentWtError):
+            if resolve_artifact_root(repo, other, item.get("branch"), registry).artifact_root == artifact_root:
+                return f"live worktree {other} resolves to the same artifact root"
+    return None
+
+
 def human_bytes(value: int) -> str:
     size = float(value)
     for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
@@ -791,7 +1256,7 @@ def create_plan(args: argparse.Namespace, repo: RepoInfo) -> dict[str, Any]:
     validate_branch(repo, args.branch)
     roots = default_roots(repo, args.branch, args.root)
     target = roots["worktree"].resolve()
-    if is_within(target, repo.root):
+    if is_within(target, repo.root) or is_within(target, primary_root(repo)):
         raise AgentWtError(f"refusing worktree inside repository: {target}", "target_inside_repository")
     if target.exists():
         raise AgentWtError(f"target already exists: {target}", "target_exists")
@@ -800,6 +1265,12 @@ def create_plan(args: argparse.Namespace, repo: RepoInfo) -> dict[str, Any]:
         raise AgentWtError(
             f"artifact root exists and is not a directory: {artifact_root}",
             "artifact_path_collision",
+        )
+    artifact_problem = artifact_root_problem(roots["artifact_root"], repo)
+    if artifact_problem is not None:
+        raise AgentWtError(
+            f"layout gives a non-canonical artifact root {roots['artifact_root']}: {artifact_problem}",
+            "artifact_root_invalid",
         )
     checked_out = checked_out_path(repo, args.branch)
     if checked_out:
@@ -927,6 +1398,12 @@ def cmd_create(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 "state": "ready",
             })
             registry_path = register_unlocked(entry, registry)
+            try:
+                plan["artifact_root_config"] = str(persist_artifact_root(target, artifact_root))
+            except AgentWtError as exc:
+                # The registry and derivation still resolve the root; report, do not fail.
+                plan["artifact_root_config"] = None
+                plan["warnings"].append(f"could not persist {ARTIFACT_ROOT_CONFIG_KEY}: {exc}")
         except AgentWtError:
             raise
         except OSError as exc:
@@ -958,6 +1435,253 @@ def cmd_list(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         path = str(Path(item["path"]).resolve())
         worktrees.append({**item, "registered": path in by_path, "registry": by_path.get(path)})
     return {"repo": repo_payload(repo), "worktrees": worktrees}, 0
+
+
+def cmd_artifact_dir(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    start = args.path.expanduser() if args.path else args.cwd
+    if not start.is_absolute():
+        start = args.cwd / start
+    start = start.resolve()
+    if not start.exists():
+        raise AgentWtError(f"path does not exist: {start}", "path_not_found")
+    if not start.is_dir():
+        start = start.parent
+    repo = get_repo(start)
+    resolution = resolve_artifact_root(repo, repo.root, repo.branch)
+    return resolution.to_json(), 0
+
+
+def cmd_remove(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    with registry_lock(registry_dir()):
+        # Read Git state under the lock so a concurrent create cannot be missed.
+        repo = get_repo(args.cwd)
+        main_root = primary_root(repo)
+        if repo.root != main_root:
+            # Every Git call must outlive the removal, so none may run from the
+            # worktree being removed (``-C`` or the caller may point inside it).
+            repo = get_repo(main_root)
+        record = resolve_removal_target(repo, args.target, args.cwd)
+        worktree = Path(record["path"]).resolve()
+        branch = record.get("branch")
+        commit = record.get("head") or git(repo.root, "rev-parse", f"refs/heads/{branch}").stdout.strip()
+        base = resolve_base(repo, args.base)
+        protected = protected_artifact_names(repo, base[0])
+
+        registry = load_registry()
+        artifact: ArtifactResolution | None = None
+        try:
+            artifact = resolve_artifact_root(repo, worktree, branch, registry)
+        except AgentWtError:
+            if not args.keep_artifacts:
+                raise
+        if artifact and not args.keep_artifacts:
+            problem = artifact_deletion_problem(repo, worktree, artifact.artifact_root, protected, registry)
+            if problem is not None:
+                raise AgentWtError(
+                    f"refusing to delete artifact root {artifact.artifact_root}: {problem}; "
+                    "nothing was changed (pass --keep-artifacts to remove only the worktree)",
+                    "artifact_root_unsafe",
+                )
+        guards = check_removal_guards(
+            repo, worktree, commit, base,
+            artifact.artifact_root if artifact else None,
+            keep_artifacts=args.keep_artifacts,
+        )
+        payload: dict[str, Any] = {
+            "worktree_path": str(worktree),
+            "branch": branch,
+            "base": base[0],
+            "base_sha": base[1],
+            "artifact_root": str(artifact.artifact_root) if artifact else None,
+            "artifact_root_source": artifact.source if artifact else None,
+            "keep_artifacts": bool(args.keep_artifacts),
+            "force": bool(args.force),
+            "guards": guards.to_json(),
+            "worktree_removed": False,
+            "branch_deleted": False,
+            "artifacts_deleted": False,
+            "registry_rows_removed": 0,
+            "warnings": [],
+        }
+        if guards.blocked and not args.force:
+            payload["status"] = "blocked"
+            return payload, 2
+
+        git(main_root, "worktree", "remove", *(["--force"] if args.force else []), str(worktree))
+        payload["worktree_removed"] = True
+
+        refreshed = list_worktrees(main_root)
+        if branch and branch_exists(repo, branch) and not any(item.get("branch") == branch for item in refreshed):
+            # The unmerged guard already proved `commit` is in --base; `git branch -d`
+            # would instead judge against this checkout's HEAD, which may lag behind.
+            head = git(main_root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", check=False).stdout.strip()
+            verified = head == commit and is_ancestor(repo, commit, base[1])
+            flag = "-D" if args.force or verified else "-d"
+            deleted = git(main_root, "branch", flag, branch, check=False)
+            payload["branch_deleted"] = deleted.returncode == 0
+            if deleted.returncode != 0:
+                payload["warnings"].append(
+                    f"branch {branch} kept: {(deleted.stderr or deleted.stdout).strip()}"
+                )
+
+        if artifact and not args.keep_artifacts and artifact.artifact_root.exists():
+            try:
+                remove_artifact_root(artifact.artifact_root, repo, protected)
+            except AgentWtError as exc:
+                # Keep the registry row: its worktree is gone, so `prune --apply` retries the deletion.
+                payload["status"] = "partial"
+                payload["error_code"] = exc.code
+                payload["warnings"].append(f"{exc}; registry row kept so `agent-wt prune --apply` can finish")
+                return payload, 1
+            payload["artifacts_deleted"] = True
+
+        removed = unregister_unlocked({str(worktree)}, registry)
+        payload["registry_rows_removed"] = len(removed)
+    payload["status"] = "removed"
+    return payload, 0
+
+
+def plan_prune(repo: RepoInfo, registry: dict[str, Any], base: tuple[str, str], *, force: bool) -> dict[str, Any]:
+    """Classify stale registry rows and artifact directories; dry-run and --apply share it."""
+    live = live_worktrees(repo)
+    stale = stale_registry_rows(repo, registry)
+    stale_roots: dict[str, dict[str, Any]] = {}
+    for row in stale:
+        root = resolved_text(row.get("artifact_root"))
+        if root:
+            stale_roots[root] = row
+
+    active_roots: set[str] = set()
+    active_names: set[str] = set()
+    for item in live:
+        path = Path(item["path"]).resolve()
+        active_names.add(path.name)
+        if item.get("branch"):
+            active_names.add(slugify(item["branch"]))
+        with contextlib.suppress(AgentWtError):
+            active_roots.add(str(resolve_artifact_root(repo, path, item.get("branch"), registry).artifact_root))
+    primary_branch = repo.worktrees[0].get("branch") if repo.worktrees else None
+    protected = protected_artifact_names(repo, base[0])
+
+    branches = git(repo.root, "for-each-ref", "--format=%(refname:short)", "refs/heads").stdout.split()
+    merged = set(git(repo.root, "for-each-ref", f"--merged={base[1]}", "--format=%(refname:short)",
+                     "refs/heads").stdout.split())
+    # Git still treats the branch of a prunable (deleted) worktree as checked out.
+    checked_out = {item.get("branch") for item in repo.worktrees if item.get("branch")}
+    by_slug: dict[str, list[str]] = {}
+    for name in branches:
+        with contextlib.suppress(AgentWtError):
+            by_slug.setdefault(slugify(name), []).append(name)
+
+    scan_roots = {default_roots(repo, primary_branch or "main", None)["artifact_root"].parent.resolve()}
+    for root in stale_roots:
+        if artifact_root_problem(Path(root), repo) is None:
+            scan_roots.add(Path(root).parent)
+
+    prunable: list[dict[str, Any]] = []
+    blocked: list[dict[str, Any]] = []
+    untracked: list[dict[str, Any]] = []
+    for scan_root in sorted(scan_roots):
+        if not scan_root.is_dir() or scan_root.is_symlink():
+            continue
+        for child in sorted(scan_root.iterdir()):
+            if not child.is_dir() or child.is_symlink():
+                continue
+            resolved = str(child.resolve())
+            name = child.name
+            if is_protected_artifact_name(name, protected) or name in active_names or resolved in active_roots:
+                continue
+            reason = None
+            if resolved in stale_roots:
+                reason = "stale_registry_entry"
+            else:
+                same_slug = by_slug.get(name, [])
+                if same_slug and all(b in merged and b not in checked_out for b in same_slug):
+                    reason = "merged_branch:" + ",".join(same_slug)
+            if reason is None or artifact_root_problem(child, repo) is not None:
+                kind = "unmerged_branch" if by_slug.get(name) else "unregistered"
+                untracked.append({"path": resolved, "reason": kind})
+                continue
+            durable = durable_artifacts(child)
+            item = {"path": resolved, "reason": reason, "durable_files": durable}
+            (blocked if durable and not force else prunable).append(item)
+
+    blocked_roots = {item["path"] for item in blocked}
+    # Rows whose artifact directory is blocked stay so a later prune still finds it.
+    dropped = [row for row in stale if resolved_text(row.get("artifact_root")) not in blocked_roots]
+    retained = [row for row in stale if resolved_text(row.get("artifact_root")) in blocked_roots]
+    return {
+        "base": base[0],
+        "base_sha": base[1],
+        "stale_registry_entries": [row_summary(row) for row in dropped],
+        "retained_registry_entries": [row_summary(row) for row in retained],
+        "orphaned_artifacts": prunable,
+        "blocked_artifacts": blocked,
+        "untracked_artifacts": untracked,
+        "failed_artifacts": [],
+        "_rows_to_drop": dropped,
+        "_protected": protected,
+    }
+
+
+def row_summary(row: dict[str, Any]) -> dict[str, Any]:
+    return {"worktree_path": row.get("worktree_path"), "branch": row.get("branch"),
+            "artifact_root": row.get("artifact_root"), "state": row.get("state")}
+
+
+def public_plan(plan: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in plan.items() if not key.startswith("_")}
+
+
+def cmd_prune(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    if not args.apply:
+        repo = get_repo(args.cwd)
+        plan = plan_prune(repo, load_registry(), resolve_base(repo, args.base), force=args.force)
+        return {**public_plan(plan), "applied": False, "force": bool(args.force)}, 0
+    with registry_lock(registry_dir()):
+        # Read Git state under the lock so a worktree created meanwhile is seen as live.
+        repo = get_repo(args.cwd)
+        base = resolve_base(repo, args.base)
+        registry = load_registry()
+        plan = plan_prune(repo, registry, base, force=args.force)
+        deleted: list[dict[str, Any]] = []
+        failed_roots: set[str] = set()
+        for item in plan["orphaned_artifacts"]:
+            try:
+                remove_artifact_root(Path(item["path"]), repo, plan["_protected"])
+                deleted.append(item)
+            except AgentWtError as exc:
+                plan["failed_artifacts"].append({**item, "error_code": exc.code, "error": str(exc)})
+                failed_roots.add(item["path"])
+        plan["orphaned_artifacts"] = deleted
+        # A row whose artifact deletion failed stays, so the next prune retries it.
+        rows = [row for row in plan["_rows_to_drop"] if resolved_text(row.get("artifact_root")) not in failed_roots]
+        drop_rows_unlocked(rows, registry)
+        if failed_roots:
+            kept = [row for row in plan["_rows_to_drop"] if row not in rows]
+            plan["retained_registry_entries"] += [row_summary(row) for row in kept]
+            plan["stale_registry_entries"] = [row_summary(row) for row in rows]
+    payload = {**public_plan(plan), "applied": True, "force": bool(args.force)}
+    return payload, 1 if failed_roots else 0
+
+
+def nested_artifact_dirs(repo: RepoInfo) -> list[str]:
+    """Find ``_artifacts`` directories created inside a managed ``_worktrees`` root."""
+    roots = {path_policy(repo, None)[0].resolve()}
+    name = repo_name(repo)
+    for item in repo.worktrees[1:]:
+        path = Path(item.get("path", "")).resolve()
+        if path.parent.name == name:
+            roots.add(path.parent.parent)
+    found: set[str] = set()
+    for root in roots:
+        if not root.is_dir():
+            continue
+        candidates = [root / "_artifacts"]
+        with contextlib.suppress(OSError):
+            candidates += [child / "_artifacts" for child in root.iterdir() if child.is_dir()]
+        found.update(str(path) for path in candidates if path.is_dir())
+    return sorted(found)
 
 
 def cmd_doctor(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
@@ -1003,6 +1727,19 @@ def cmd_doctor(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     if scan["truncated"]:
         warnings.append("directory size scan hit its time/file budget; reported sizes are lower bounds")
 
+    nested = nested_artifact_dirs(repo)
+    for path in nested:
+        errors.append(
+            f"_artifacts directory nested inside a worktree root: {path}; move its contents to the "
+            "path printed by `agent-wt artifact-dir` and delete it"
+        )
+    stale = stale_registry_rows(repo, load_registry())
+    if stale:
+        warnings.append(
+            f"{len(stale)} registry entr{'y points' if len(stale) == 1 else 'ies point'} to worktrees that no longer "
+            "exist; run `agent-wt prune` to review and `agent-wt prune --apply` to clean up"
+        )
+
     worktree_config = git(repo.root, "config", "--bool", "extensions.worktreeConfig", check=False)
     if linked and worktree_config.returncode != 0:
         notes.append("per-worktree Git config is not enabled; repository config and hooks are shared")
@@ -1014,6 +1751,8 @@ def cmd_doctor(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         "project": project,
         "filesystem": fs,
         "registry_entry": entry,
+        "nested_artifact_dirs": nested,
+        "stale_registry_entries": [row.get("worktree_path") for row in stale],
         "scan": scan,
         "errors": errors,
         "warnings": warnings,
@@ -1045,6 +1784,39 @@ def print_human(command: str, payload: dict[str, Any]) -> None:
         for note in payload["notes"]:
             print(f"note: {note}")
         return
+    if command == "artifact-dir":
+        print(payload["artifact_root"])
+        return
+    if command == "remove":
+        print(f"status: {payload['status']}")
+        print(f"worktree: {payload['worktree_path']}")
+        print(f"artifact root: {payload['artifact_root']}")
+        for blocker in payload["guards"]["blockers"]:
+            print(f"blocker [{blocker['kind']}]: {blocker['message']}")
+            for detail in blocker["details"]:
+                print(f"    {detail}")
+        for note in payload["guards"]["notes"]:
+            print(f"note: {note}")
+        for warning in payload["warnings"]:
+            print(f"warning: {warning}", file=sys.stderr)
+        if payload["status"] == "blocked":
+            print("nothing was changed; resolve the blockers or pass --force", file=sys.stderr)
+        return
+    if command == "prune":
+        verb = "pruned" if payload["applied"] else "would prune"
+        for row in payload["stale_registry_entries"]:
+            print(f"{verb} registry entry: {row['worktree_path']}")
+        for item in payload["orphaned_artifacts"]:
+            print(f"{verb} artifact dir: {item['path']} ({item['reason']})")
+        for item in payload["blocked_artifacts"]:
+            print(f"blocked artifact dir: {item['path']}: {', '.join(item['durable_files'])}")
+        for item in payload.get("failed_artifacts", []):
+            print(f"failed artifact dir: {item['path']}: {item['error']}", file=sys.stderr)
+        for item in payload["untracked_artifacts"]:
+            print(f"kept untracked artifact dir: {item['path']} ({item['reason']})")
+        if not payload["applied"]:
+            print("dry run; pass --apply to prune")
+        return
     if command == "list":
         if "registry_path" in payload:
             for item in payload.get("worktrees", []):
@@ -1061,7 +1833,7 @@ def print_human(command: str, payload: dict[str, Any]) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agent-wt",
-        description="Inspect, decide, create, list, and diagnose managed Git worktrees.",
+        description="Inspect, decide, create, list, remove, prune, and diagnose managed Git worktrees.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     parser.add_argument("-C", "--cwd", type=Path, default=Path.cwd(), help="repository working directory")
@@ -1097,6 +1869,32 @@ def build_parser() -> argparse.ArgumentParser:
     list_parser.add_argument("--all", action="store_true", help="list all registry entries")
     list_parser.add_argument("--json", action="store_true")
     list_parser.set_defaults(handler=cmd_list)
+
+    artifact_parser = subparsers.add_parser(
+        "artifact-dir", help="print the canonical artifact root of the worktree containing a path"
+    )
+    artifact_parser.add_argument("--path", type=Path, help="any path inside the worktree (default: -C)")
+    artifact_parser.add_argument("--json", action="store_true")
+    artifact_parser.set_defaults(handler=cmd_artifact_dir)
+
+    remove_parser = subparsers.add_parser(
+        "remove", help="remove a linked worktree with its branch, artifact root, and registry row"
+    )
+    remove_parser.add_argument("target", help="branch name, worktree path, or worktree slug")
+    remove_parser.add_argument("--keep-artifacts", action="store_true", help="leave the artifact root in place")
+    remove_parser.add_argument("--base", help="merge base for the unmerged-commit guard (default: main, master, origin/HEAD)")
+    remove_parser.add_argument("--force", action="store_true", help="override process, dirty, unmerged, and artifact guards")
+    remove_parser.add_argument("--json", action="store_true")
+    remove_parser.set_defaults(handler=cmd_remove)
+
+    prune_parser = subparsers.add_parser(
+        "prune", help="report (or with --apply delete) stale registry rows and orphaned artifact roots"
+    )
+    prune_parser.add_argument("--apply", action="store_true", help="delete instead of reporting")
+    prune_parser.add_argument("--base", help="merge base for merged-branch detection (default: main, master, origin/HEAD)")
+    prune_parser.add_argument("--force", action="store_true", help="also delete artifact roots holding backlog/ADR/patch files")
+    prune_parser.add_argument("--json", action="store_true")
+    prune_parser.set_defaults(handler=cmd_prune)
 
     doctor_parser = subparsers.add_parser("doctor", help="audit worktree policy and local disk risks")
     doctor_parser.add_argument("path", nargs="?", type=Path)

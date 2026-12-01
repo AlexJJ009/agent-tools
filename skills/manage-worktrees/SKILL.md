@@ -1,12 +1,12 @@
 ---
 name: manage-worktrees
-description: Decide whether a coding task should use the current checkout, a branch, or a managed Git worktree; return unsupported guidance for permission boundaries; then inspect, create, list, and diagnose agent-safe workspaces with consistent paths, cache plans, artifact roots, and registry records. Use when the coding agent is about to start isolated or parallel repository work, mentions Git worktrees, needs a hotfix/review workspace, or needs to audit dependency and artifact hygiene.
+description: Decide whether a coding task should use the current checkout, a branch, or a managed Git worktree; return unsupported guidance for permission boundaries; then inspect, create, list, remove, prune, and diagnose agent-safe workspaces with consistent paths, cache plans, artifact roots, and registry records. Use when the coding agent is about to start isolated or parallel repository work, mentions Git worktrees, needs a hotfix/review workspace, needs the artifact directory of the current worktree, is finished with a worktree, or needs to audit dependency and artifact hygiene.
 ---
 
 # Manage Worktrees
 
-Use the bundled CLI for deterministic inspection and creation. Keep judgment in
-the agent and mutations in the CLI.
+Use the bundled CLI for deterministic inspection, creation, and cleanup. Keep
+judgment in the agent and mutations in the CLI.
 
 The canonical Codex user entry is `${CODEX_HOME:-$HOME/.codex}/skills/manage-worktrees`.
 The installer migrates matching legacy `.agents/skills/manage-worktrees` entries
@@ -45,6 +45,29 @@ and refuses conflicting contents; do not keep duplicate discovery entries.
    reproducible commands and cache guidance only.
 8. Run `agent-wt doctor <created-path> --json`. Treat errors as blocking. Explain
    warnings before development starts.
+9. Inside a worktree, get the artifact directory from the CLI, from any
+   subdirectory:
+
+   ```bash
+   agent-wt artifact-dir          # prints the absolute _artifacts/<repo>/<slug> path
+   ```
+
+   Never derive it with relative `../` paths.
+10. When the work is merged and the worktree is no longer needed, run from
+    outside it:
+
+    ```bash
+    agent-wt remove <branch|path|slug> --json
+    ```
+
+    It refuses, without changing anything, while a process runs inside the
+    worktree, the tree is dirty, the branch is not merged into `--base`
+    (default `main`, then `master`, then `origin/HEAD`), or the artifact root
+    holds `backlog-*.md`, `ADR*.md`, or `*.patch` files. Resolve the reported
+    blockers; use `--keep-artifacts` to leave the artifact root in place. Use
+    `--force` only when the user accepts losing what the blockers name.
+11. To clean up after worktrees removed by other means, run `agent-wt prune`
+    (dry run), review the report, then `agent-wt prune --apply`.
 
 ## Non-Negotiable Rules
 
@@ -59,10 +82,10 @@ and refuses conflicting contents; do not keep duplicate discovery entries.
   the project contains Node, Python, Conda, Docker, Hugging Face, or ML assets.
 - Do not use worktrees as multi-user security isolation. Use separate clones and
   Unix ownership when users are not mutually trusted.
-- Do not remove, prune, merge, push, or delete branches with this skill. Those
-  lifecycle operations are intentionally outside the current CLI.
-- When `agent-wt` is available, never hand-build a worktree with ad hoc Git or
-  filesystem commands.
+- Do not merge or push with this skill; those stay outside the CLI.
+- When `agent-wt` is available, never hand-build or hand-remove a worktree with
+  ad hoc Git or filesystem commands (`git worktree add/remove`, `rm -rf`): raw
+  removal leaves the artifact root and registry row behind.
 
 ## Output Contract
 
@@ -73,6 +96,7 @@ Prefer `--json` when another agent consumes the output. Preserve and report:
 - project adapters and lockfiles;
 - cache and artifact paths;
 - registry status;
+- removal blockers and what `remove` or `prune --apply` deleted;
 - doctor errors and warnings.
 
 Do not claim dependency reuse merely because a cache path exists. `doctor`

@@ -4,7 +4,7 @@
 > - 解释 branch、working tree、linked worktree 和 clone 分别隔离了什么。
 > - 判断一个 Coding Agent 任务应使用当前 branch、worktree，还是停止并给出独立 clone 指引。
 > - 设计不会重复堆积依赖、构建缓存和训练产物的服务器目录。
-> - 使用 `agent-wt` v0.1.0 预览、创建和检查 managed worktree。
+> - 使用 `agent-wt` v0.2.0 预览、创建、检查和清理 managed worktree，并在任意子目录查到正确的 artifact 目录。
 
 ## 0. 边界
 
@@ -14,10 +14,10 @@
 | Git 官方边界 | `git-worktree` 在线文档，访问于 2026-08-14 |
 | 本地 Git | 2.43.0 |
 | 服务器 Git | L40S-3 2.49.0；bwg-root 2.34.1 |
-| CLI | `agent-wt` v0.1.0，源码位于 `skills/manage-worktrees/scripts/agent_wt.py` |
+| CLI | `agent-wt` v0.2.0，源码位于 `skills/manage-worktrees/scripts/agent_wt.py` |
 | 已核查服务器 | L40S-3、bwg-root；2026-08-11 只读核查 |
 | 本文回答 | 何时用 worktree、它如何隔离、目录和环境如何设计、CLI 为何这样实现 |
-| 本文不回答 | 自动删除、merge、push、branch cleanup、生产部署 |
+| 本文不回答 | 无人确认的自动删除、merge、push、生产部署 |
 
 本文同时包含两种材料：前半部分是第一次学习 worktree 所需的知识；后半部分把两台服务器的审计结果转成 `agent-wt` 的产品规则。服务器空间数字是本次实际检查结果，产品建议则是基于这些事实作出的工程判断。
 
@@ -74,7 +74,7 @@ Branch 只回答“这个名字指向哪个 commit”。它没有第二份目录
 
 ### 2.2 Worktree 实际共享哪些 Git 状态
 
-Git 在 common Git directory 下为 linked worktree 建立管理目录。每个 worktree 有独立的 `HEAD` 和 index；大多数 `refs/` 仍共享。默认 repository config 也共享。需要 per-worktree config 时，可以启用 `extensions.worktreeConfig`，但旧 Git 版本可能不识别该扩展，因此工具不应擅自开启。[Git worktree configuration](https://git-scm.com/docs/git-worktree.html#_configuration_file)
+Git 在 common Git directory 下为 linked worktree 建立管理目录。每个 worktree 有独立的 `HEAD` 和 index；大多数 `refs/` 仍共享。默认 repository config 也共享。需要 per-worktree config 时，可以启用 `extensions.worktreeConfig`，但旧 Git 版本可能不识别该扩展，因此工具不应擅自开启。`agent-wt` 只用 `git config --file <worktree git-dir>/config.worktree` 写自己的键：文件位置与 `git config --worktree` 相同，但不改 repository 级开关。[Git worktree configuration](https://git-scm.com/docs/git-worktree.html#_configuration_file)
 
 Git 还明确提醒：submodule 对 multiple checkout 的支持不完整。因此带 submodule 的 superproject 必须进入 warning 或项目特例，而不能假设与普通 repository 等价。
 
@@ -215,7 +215,7 @@ Hugging Face Hub cache 已经使用 blobs + snapshots + symlinks 在 revision �
 
 ### 6.3 路径选择顺序
 
-`agent-wt` v0.1.0 使用以下顺序：
+`agent-wt` 使用以下顺序：
 
 1. 命令行 `--root`；
 2. repository `.agent-wt.json`；
@@ -223,6 +223,8 @@ Hugging Face Hub cache 已经使用 blobs + snapshots + symlinks 在 revision �
    `%LOCALAPPDATA%/agent-wt/config.json`；
 4. 环境变量 `AGENT_WT_ROOT`；
 5. `<repo-parent>/_worktrees`。
+
+路径一律以 main worktree 为锚点计算：即使在某个 linked worktree 里运行 `create`，新 worktree 也落在 `<repo-parent>/_worktrees/<repo>/` 下，而不是嵌套进当前 worktree 的父目录。
 
 工具检查目标是否位于 repo 内、目标是否已存在、branch 是否已在别处 checkout、目标 mount 的可用空间，以及 repo 与目标是否跨 filesystem。默认少于 2 GiB 可用空间时拒绝创建；不会静默 fallback 到 `/tmp`。
 
@@ -258,7 +260,7 @@ Skill 擅长理解任务语义，例如“这个训练还要跑两天”“另�
 
 CLI 擅长确定性执行，例如检查 branch collision、选择路径、调用 Git、原子写 registry、输出 JSON。让 Skill 手写 shell 命令会重新产生历史上的不一致。
 
-## 8. `agent-wt` v0.1.0
+## 8. `agent-wt` v0.2.0
 
 ### 8.1 命令边界
 
@@ -268,16 +270,19 @@ agent-wt decide [intent flags] --json
 agent-wt create <branch> --base <ref> --task <id> --dry-run --json
 agent-wt create <branch> --base <ref> --task <id> --json
 agent-wt list [--all] --json
+agent-wt artifact-dir [--path <dir>] [--json]
+agent-wt remove <branch|path|slug> [--keep-artifacts] [--base <ref>] [--force] [--json]
+agent-wt prune [--apply] [--base <ref>] [--force] [--json]
 agent-wt doctor [path] --json
 ```
 
-第一版故意没有：
+仍然故意没有：
 
 ```text
-remove  prune  merge  push  delete-branch  arbitrary project hooks
+merge  push  arbitrary project hooks
 ```
 
-这不是缺少几个子命令，而是风险边界：创建和只读检查易于验证；删除、merge 和执行 repo-provided shell command 需要单独的授权、recovery 和 approval 设计。
+v0.1.0 也不做删除。实际运行后出现了两类反复发生的故障：用裸 `git worktree remove` 删掉 worktree 后，`_artifacts/<repo>/<slug>` 和 registry 记录留成孤儿（一台机器上 11 个活跃 worktree 对应 111 条 registry 记录）；worker 在三层深的 worktree 里手算 `../../_artifacts/...`，少一个 `..`，就造出了 `_worktrees/_artifacts/...`。v0.2.0 因此让 `agent-wt` 管理完整生命周期：路径由 CLI 解析，删除由 CLI 一次完成，并在动手前检查全部 guard。merge、push 和执行 repo-provided shell command 仍需要单独的授权设计，继续不做。
 
 ### 8.2 `decide`
 
@@ -331,16 +336,54 @@ v1 只报告 dependency command 和 cache guidance，绝不执行 dependency ins
 - 扫描是否因 time/file budget 截断；
 - linked worktree 是否仍共享 common Git config。
 
+- `_worktrees` 根目录或 `_worktrees/<repo>/` 下是否出现了 `_artifacts`（error，提示改用 `agent-wt artifact-dir`）；
+- registry 是否有指向已不存在 worktree 的记录（warning，提示 `agent-wt prune --apply`）。
+
 它不做内容 hash，因此报告的是 policy evidence 和空间下界，不是 byte-level deduplication proof。
+
+### 8.6 `artifact-dir`
+
+在 worktree 内任意深度的子目录运行，打印该 worktree 的 artifact 目录绝对路径（`--json` 输出解析来源）。解析顺序：
+
+1. `create` 写入 `config.worktree` 的 `agent-wt.artifactRoot`；
+2. registry 中同一 worktree 路径的记录；
+3. 由 main worktree 的路径策略和当前 branch slug 推导，因此 v0.2.0 之前创建的 worktree 不需要迁移。
+
+每个候选都必须形如 `_artifacts/<repo>/<slug>`，且不在 `_worktrees` 内、不在任何 worktree 内；不合格的候选会被跳过并在 JSON 的 `rejected_candidates` 中说明。
+
+### 8.7 `remove`
+
+目标可以是 branch 名、worktree 路径或 slug；拒绝删除 primary checkout。动手前一次性评估全部 guard，任一失败就以 exit 2 返回 `status: blocked` 和完整的 blocker 列表，不改动任何东西：
+
+| Guard | 何时阻止 |
+|---|---|
+| `process_cwd` | 有其他进程的 cwd 位于该 worktree 内（读 Linux `/proc/<pid>/cwd`，包括 `(deleted)`） |
+| `caller_cwd` | 调用 `agent-wt` 的进程本身就在该 worktree 内 |
+| `dirty_worktree` | `git status --porcelain` 非空 |
+| `unmerged_commits` | worktree 的 `HEAD` 不是 `--base` 的祖先；默认依次取 `main`、`master`、`origin/HEAD` |
+| `unarchived_artifacts` | artifact 目录中有 `backlog-*.md`、`ADR*.md` 或 `*.patch`；`--keep-artifacts` 时不检查 |
+
+全部通过（或传了 `--force`）后，依次执行 `git worktree remove`、删除本地 branch（`-d`，`--force` 时 `-D`）、删除 artifact 目录（`--keep-artifacts` 时保留）、删除 registry 记录。`git branch -d` 以 upstream 或当前 `HEAD` 判断是否已合并，与 `--base` 可能不同；它拒绝时 branch 保留，JSON 中 `branch_deleted: false` 并附 Git 的原因，其余清理照常完成。本地 `main` 落后时，传 `--base origin/main`，不要直接用 `--force`。
+
+`--force` 只覆盖上表的 guard。删除 primary checkout、删除不符合 `_artifacts/<repo>/<slug>` 形状的目录，任何参数都不允许。
+
+### 8.8 `prune`
+
+默认 dry run，只报告；`--apply` 才删除。它处理当前 repository（按 common Git dir 匹配）：
+
+- registry 中 worktree 已不在磁盘或 `git worktree list` 中的记录；
+- `_artifacts/<repo>/` 下属于上述记录的目录，或对应本地 branch 已合并进 `--base` 且未被 checkout 的目录。
+
+以下目录永远保留并单独列出：活跃 worktree 的 artifact 目录、`main`/`master`、以 `_` 开头的目录（如 `_investigations`）、从未登记且不对应已合并 branch 的临时目录（`untracked_artifacts`）。含 backlog/ADR/patch 文件的目录列在 `blocked_artifacts`，对应的 registry 记录也暂时保留，归档后再次 `prune --apply` 即可清掉；`--force` 会连同这些文件一起删除。
 
 ## 9. 为什么不直接只用 Worktrunk
 
 Worktrunk 已经提供成熟的 worktree lifecycle UX：`switch/list/remove`、路径模板、shell integration、hooks、端口模板、project/user config，以及对 project command 的 approvals。[Worktrunk 官方仓库](https://github.com/max-sixty/worktrunk)、[Worktrunk hooks](https://worktrunk.dev/hook/)
 
-| 领域 | Worktrunk | `agent-wt` v0.1.0 |
+| 领域 | Worktrunk | `agent-wt` v0.2.0 |
 |---|---:|---:|
 | 快速 switch / shell integration | 强 | 不做 |
-| merge / remove lifecycle | 强 | 故意不做 |
+| merge / remove lifecycle | 强 | 不做 merge；remove/prune 带 guard |
 | hooks 和 approvals | 强 | 不执行任何 hook/setup |
 | branch vs worktree admission | 部分依赖用户 | 核心功能 |
 | mount/free-space server policy | 通用路径配置 | 核心功能 |
@@ -448,7 +491,7 @@ agent-wt decide --untrusted-users --json
 <details>
 <summary>参考答案</summary>
 
-因为 repository config 是代码输入，hook 可以执行任意命令、访问凭据或修改系统。自动执行会把“创建目录”的低风险动作扩大成未审查代码执行。v0.1.0 只输出 dependency guidance，安装依赖由独立、明确授权的流程完成。
+因为 repository config 是代码输入，hook 可以执行任意命令、访问凭据或修改系统。自动执行会把“创建目录”的低风险动作扩大成未审查代码执行。`agent-wt` 只输出 dependency guidance，安装依赖由独立、明确授权的流程完成。
 
 </details>
 
@@ -460,7 +503,8 @@ agent-wt decide --untrusted-users --json
 - Git objects 已经共享，真正的大头常是 dependency、build、cache 和 artifact。
 - 共享只读/content-addressed 内容，隔离可写状态，训练产物移出源码树。
 - Skill 负责语义判断，CLI 负责确定性执行；不要让 agent 每次重写 shell 流程。
-- 成熟 lifecycle 交给 Worktrunk 一类工具；`agent-wt` 专注服务器和 Coding Agent 的 workspace policy。
+- 删除 worktree 用 `agent-wt remove`，查 artifact 目录用 `agent-wt artifact-dir`；不要手写 `git worktree remove` 或 `../` 路径。
+- 成熟的 switch/merge UX 交给 Worktrunk 一类工具；`agent-wt` 专注服务器和 Coding Agent 的 workspace policy。
 
 ## 14. 证据索引和不确定性
 
@@ -474,7 +518,7 @@ agent-wt decide --untrusted-users --json
 | HF snapshots 复用 blobs | [HF docs](https://huggingface.co/docs/huggingface_hub/main/guides/manage-cache) | 应用指定 `local_dir` 时行为不同 |
 | L40S 3.91 GB 严格重复 | 2026-08-11 远端 ≥1 MiB SHA-256 扫描 | 未 hash 小文件；真实重复只会更高 |
 | bwg 7–8 GB 保守估算 | 2026-08-11 定向 `du` 与依赖目录盘点 | 根盘满，未执行全量 hash |
-| `agent-wt` 行为 | `skills/manage-worktrees/scripts/agent_wt.py` 与 tests | v0.1.0 不处理删除、clone 创建或 dependency install |
+| `agent-wt` 行为 | `skills/manage-worktrees/scripts/agent_wt.py` 与 tests | v0.2.0 不处理 merge、clone 创建或 dependency install；process guard 只在有 `/proc` 的平台生效 |
 
 ## 15. DRAGAI-88 Prototype challenge matrix
 

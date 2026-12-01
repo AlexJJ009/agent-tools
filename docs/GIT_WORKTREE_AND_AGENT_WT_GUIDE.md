@@ -349,7 +349,10 @@ v1 只报告 dependency command 和 cache guidance，绝不执行 dependency ins
 2. registry 中同一 worktree 路径的记录；
 3. 由 main worktree 的路径策略和当前 branch slug 推导，因此 v0.2.0 之前创建的 worktree 不需要迁移。
 
-每个候选都必须形如 `_artifacts/<repo>/<slug>`，且不在 `_worktrees` 内、不在任何 worktree 内；不合格的候选会被跳过并在 JSON 的 `rejected_candidates` 中说明。
+每个候选都必须形如 `_artifacts/<repo>/<slug>`，不含 `..`，`_artifacts`、`<repo>`、`<slug>` 三级都不能是 symlink，解析后不在 `_worktrees` 内、不在任何 worktree 内；不合格的候选会被跳过并在 JSON 的 `rejected_candidates` 中说明。`--path` 可以指向文件（取其所在目录）；路径不存在时返回 `path_not_found`。
+
+> [!warning] `_artifacts` 不能是 symlink
+> 如果服务器上把 `_artifacts` 或 `_artifacts/<repo>` 软链到数据盘，`artifact-dir`、`create` 和删除都会拒绝这个布局。需要数据盘时，用 `--root` 或路径策略把 `_worktrees` 本身放到数据盘上，`_artifacts` 会随之落在同一父目录。
 
 ### 8.7 `remove`
 
@@ -363,18 +366,33 @@ v1 只报告 dependency command 和 cache guidance，绝不执行 dependency ins
 | `unmerged_commits` | worktree 的 `HEAD` 不是 `--base` 的祖先；默认依次取 `main`、`master`、`origin/HEAD` |
 | `unarchived_artifacts` | artifact 目录中有 `backlog-*.md`、`ADR*.md` 或 `*.patch`；`--keep-artifacts` 时不检查 |
 
-全部通过（或传了 `--force`）后，依次执行 `git worktree remove`、删除本地 branch（`-d`，`--force` 时 `-D`）、删除 artifact 目录（`--keep-artifacts` 时保留）、删除 registry 记录。`git branch -d` 以 upstream 或当前 `HEAD` 判断是否已合并，与 `--base` 可能不同；它拒绝时 branch 保留，JSON 中 `branch_deleted: false` 并附 Git 的原因，其余清理照常完成。本地 `main` 落后时，传 `--base origin/main`，不要直接用 `--force`。
+全部通过（或传了 `--force`）后，依次执行 `git worktree remove`、删除本地 branch、删除 artifact 目录（`--keep-artifacts` 时保留）、删除 registry 记录。unmerged guard 已证明 branch 指向的 commit 包含在 `--base` 中、且 ref 没有变化时，用 `git branch -D` 删除，因此 main checkout 的 `HEAD` 落后于 `--base` 也不影响；否则用 `-d`（`--force` 时 `-D`），`-d` 拒绝时 branch 保留，JSON 中 `branch_deleted: false` 并附 Git 的原因。本地 base 落后时，按提示传 `--base origin/<base>`，不要直接用 `--force`。
 
-`--force` 只覆盖上表的 guard。删除 primary checkout、删除不符合 `_artifacts/<repo>/<slug>` 形状的目录，任何参数都不允许。
+目标按以下顺序匹配，任一步命中多个就报 `worktree_ambiguous`：精确 branch 名、精确 worktree 根路径、精确 slug 或目录名；只有目标写成路径（绝对路径、以 `.` 或 `~` 开头、或含路径分隔符）时，才按“该路径位于哪个 worktree 内”匹配。因此在某个 worktree 里运行 `remove codex-b`，不会因为当前目录恰好有一个 `codex-b` 文件而删错 worktree。
+
+`--force` 只覆盖上表的 guard。以下情况任何参数都不允许，并在改动任何东西之前以 `artifact_root_unsafe` 退出（可改用 `--keep-artifacts`）：删除 primary checkout；artifact 路径是普通文件；目录名是 `main`、`master`、`--base` 对应的 branch（去掉 `origin/` 等 remote 前缀）或以 `_` 开头；另一个活跃 worktree 解析到同一个 artifact 目录（例如 `feat/a-b` 和 `feat-a/b` 的 slug 相同）；路径不符合 8.6 的形状规则。
+
+删除 artifact 目录时如果出现 `OSError`（例如权限不足），命令以 exit 1 返回 `status: partial`：worktree 已删除，registry 记录保留，之后 `prune --apply` 会重试删除。
 
 ### 8.8 `prune`
 
-默认 dry run，只报告；`--apply` 才删除。它处理当前 repository（按 common Git dir 匹配）：
+默认 dry run，只报告；`--apply` 才删除，并在 registry lock 内重新读取 `git worktree list`，所以与之并发创建的 worktree 不会被当成孤儿。它处理当前 repository（按 common Git dir 匹配）：
 
-- registry 中 worktree 已不在磁盘或 `git worktree list` 中的记录；
+- registry 中 worktree 已不在磁盘或 `git worktree list` 中的记录，包括没有 `worktree_path` 的损坏记录；被 `rm -rf` 掉、但 Git 仍标为 `prunable` 的 worktree 也算已删除；
 - `_artifacts/<repo>/` 下属于上述记录的目录，或对应本地 branch 已合并进 `--base` 且未被 checkout 的目录。
 
-以下目录永远保留并单独列出：活跃 worktree 的 artifact 目录、`main`/`master`、以 `_` 开头的目录（如 `_investigations`）、从未登记且不对应已合并 branch 的临时目录（`untracked_artifacts`）。含 backlog/ADR/patch 文件的目录列在 `blocked_artifacts`，对应的 registry 记录也暂时保留，归档后再次 `prune --apply` 即可清掉；`--force` 会连同这些文件一起删除。
+JSON 输出中的分类：
+
+| 字段 | 内容 | `--apply` 时 |
+|---|---|---|
+| `stale_registry_entries` | 要删除的 registry 记录 | 删除 |
+| `orphaned_artifacts` | 要删除的 artifact 目录 | 删除 |
+| `blocked_artifacts` | 含 backlog/ADR/patch 文件的孤儿目录 | 保留（`--force` 时删除） |
+| `retained_registry_entries` | 对应目录被 block 或删除失败的记录 | 保留，归档或修复后再次 `prune --apply` 即可清掉 |
+| `untracked_artifacts` | 从未登记、也不对应已合并 branch 的目录（如临时审计目录） | 保留 |
+| `failed_artifacts` | 删除时出现 `OSError` 的目录 | 保留，命令 exit 1 |
+
+以下目录不出现在任何字段中，直接跳过：活跃 worktree 的 artifact 目录，`main`、`master`、`--base` 对应 branch 的目录，以及以 `_` 开头的目录（如 `_investigations`）。registry 记录中不合规的 `artifact_root` 不会扩大扫描范围。
 
 ## 9. 为什么不直接只用 Worktrunk
 

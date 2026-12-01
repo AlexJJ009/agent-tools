@@ -70,15 +70,26 @@ checks every guard and reports all failures at once:
 | `unarchived_artifacts` | the artifact root holds `backlog-*.md`, `ADR*.md`, or `*.patch` (skipped with `--keep-artifacts`) |
 
 `--force` overrides these guards. It never allows removing the primary
-checkout or deleting an artifact root that is not shaped
-`_artifacts/<repo>/<slug>`.
+checkout, or deleting an artifact root that is a file, is named `main`,
+`master`, the `--base` branch or `_*`, is shared with another live worktree,
+or is not shaped `_artifacts/<repo>/<slug>` with no `..` and no symlinked
+`_artifacts`, `<repo>` or `<slug>` component. A symlinked `_artifacts` layout
+is rejected; put `_worktrees` on the data volume instead.
+
+A bare target such as `codex-b` matches a branch, worktree root, or slug
+exactly; only an explicit path (absolute, `./`, `~`, or containing a
+separator) may select the worktree that contains it.
 
 `agent-wt prune` reports by default; `--apply` deletes. It drops registry rows
 of this repository whose worktree is gone, and deletes artifact directories
 that belong to such a row or to a local branch merged into `--base` and not
-checked out. It keeps active worktrees' roots, `main`/`master`, `_`-prefixed
-directories, unregistered ad-hoc directories, and any directory holding
-durable records (unless `--force`).
+checked out. A worktree deleted with `rm -rf` counts as gone even while Git
+still lists it as prunable. It silently skips active worktrees' roots,
+`main`/`master`, the `--base` branch, and `_`-prefixed directories; it keeps
+and lists unregistered ad-hoc directories (`untracked_artifacts`) and
+directories holding durable records (`blocked_artifacts`, unless `--force`).
+A failed deletion is reported in `failed_artifacts`, keeps its registry row,
+and makes the command exit 1.
 
 `agent-wt doctor` fails when an `_artifacts` directory sits inside a
 `_worktrees` root and warns about stale registry rows.

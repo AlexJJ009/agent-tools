@@ -65,7 +65,10 @@ and refuses conflicting contents; do not keep duplicate discovery entries.
     (default `main`, then `master`, then `origin/HEAD`), or the artifact root
     holds `backlog-*.md`, `ADR*.md`, or `*.patch` files. Resolve the reported
     blockers; use `--keep-artifacts` to leave the artifact root in place. Use
-    `--force` only when the user accepts losing what the blockers name.
+    `--force` only when the user accepts losing what the blockers name. Exit 1
+    with `status: partial` means the worktree is gone but its artifact root
+    could not be deleted; report it and rerun `agent-wt prune --apply` once
+    the cause is fixed.
 11. To clean up after worktrees removed by other means, run `agent-wt prune`
     (dry run), review the report, then `agent-wt prune --apply`.
 

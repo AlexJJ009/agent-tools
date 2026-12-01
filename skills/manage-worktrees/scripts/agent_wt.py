@@ -1358,12 +1358,16 @@ def cmd_artifact_dir(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
 
 def cmd_remove(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     repo = get_repo(args.cwd)
+    main_root = primary_root(repo)
+    if repo.root != main_root:
+        # Every Git call must outlive the removal, so none may run from the
+        # worktree being removed (``-C`` or the caller may point inside it).
+        repo = get_repo(main_root)
     record = resolve_removal_target(repo, args.target, args.cwd)
     worktree = Path(record["path"]).resolve()
     branch = record.get("branch")
     commit = record.get("head") or git(repo.root, "rev-parse", f"refs/heads/{branch}").stdout.strip()
     base = resolve_base(repo, args.base)
-    main_root = primary_root(repo)
 
     with registry_lock(registry_dir()):
         registry = load_registry()

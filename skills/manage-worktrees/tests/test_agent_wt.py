@@ -453,6 +453,25 @@ class AgentWtTests(unittest.TestCase):
                 self.assertNotIn(worktree, self.registry_paths())
                 self.assertEqual(payload["registry_rows_removed"], 1)
 
+    def test_remove_completes_when_invoked_from_the_target_worktree(self):
+        cases = {
+            "-C target": lambda wt: ([sys.executable, str(SCRIPT), "-C", str(wt)], self.repo, []),
+            "cwd inside, --force": lambda wt: ([sys.executable, str(SCRIPT), "-C", str(wt / "sub")],
+                                               wt / "sub", ["--force"]),
+        }
+        for name, invocation in cases.items():
+            with self.subTest(case=name):
+                worktree, artifact = self.make_worktree("codex/self-removal")
+                (worktree / "sub").mkdir()
+                prefix, cwd, extra = invocation(worktree)
+                completed = run([*prefix, "remove", "codex/self-removal", *extra, "--json"],
+                                cwd, env=self.env, check=False)
+                self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+                self.assertFalse(worktree.exists())
+                self.assertFalse(self.branch_exists("codex/self-removal"))
+                self.assertFalse(artifact.exists())
+                self.assertNotIn(worktree, self.registry_paths())
+
     def test_remove_refuses_each_guard_and_touches_nothing(self):
         cases = {
             "dirty": "dirty_worktree",

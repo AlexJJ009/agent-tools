@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs Agent Tools for WSL/Linux. Machine setup (Codex, cc-switch) lives in scripts/setup/.
+# Installs Agent Tools for WSL/Linux. Optional cc-switch setup lives in scripts/setup/cc-switch.sh.
 set -euo pipefail
 
 SOURCE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -408,7 +408,7 @@ Usage:
 Installs Agent Tools: the install root, launchers on PATH (agent-wt, ci-watch,
 claude-bash-guard, acp-bash-guard), ~/.local/lib/claude_guard compatibility link,
 user-level skills, and the optional Claude Code adapter. It does not configure
-Codex or cc-switch; run scripts/setup/{codex,cc-switch}.sh for that.
+cc-switch or Codex providers; run scripts/setup/cc-switch.sh for that.
 
 Options:
   --install-dir PATH       Symlink the install root at PATH to this checkout.

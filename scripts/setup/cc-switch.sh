@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # cc-switch: update the CLI, normalize its Codex provider templates, and apply
-# the current Codex provider to config.toml. Run it before setup/codex.sh.
+# the current Codex provider to config.toml.
 set -euo pipefail
 
 SETUP_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"

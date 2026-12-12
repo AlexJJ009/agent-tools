@@ -1,9 +1,9 @@
 # Agent Tools Installation
 
-Agent Tools is installed locally on WSL for the current Unix user (native Win11
-Codex App setup lives in `scripts/install-win11.ps1`). Component guides explain
-their own behavior; this guide covers `scripts/install.sh` and the optional
-machine setup scripts.
+Agent Tools is installed locally on WSL for the current Unix user (WSL installs
+never touch `/mnt/c` Windows profiles). Component guides explain their own
+behavior; this guide covers `scripts/install.sh` and the optional `cc-switch`
+setup script.
 
 ## Install on WSL
 
@@ -71,46 +71,47 @@ To also install and verify `~/.claude/rules/agent-tools.md` and Claude skill lin
 symlink drifts, any managed launcher / `claude_guard` / skill link or optional
 Claude rule file drifts, or `~/.local/share/agent-tools` still exists.
 
-## Optional Machine Setup Scripts
+## Optional Machine Setup (`scripts/setup/cc-switch.sh`)
 
-`install.sh` does not modify Codex or cc-switch configuration (see
-[ADR 0015](decisions/0015-split-install-from-machine-setup.md)). Run these
-explicitly when configuring Codex or cc-switch on WSL:
-
-| Script | Does | Skip with |
-|---|---|---|
-| `scripts/setup/cc-switch.sh` | updates `cc-switch-cli`, normalizes Codex provider templates, applies the current Codex provider to `config.toml` | `--no-update`, `--no-templates`, `--no-sync` |
-| `scripts/setup/codex.sh` | patches Codex `config.toml` defaults and features, scans project configs under `--root`, installs the WSL2 proxy wrapper, starts remote control | `--no-config`, `--no-project-hooks`, `--no-remote-control`, `--proxy-wrapper never` |
-
-When using cc-switch, run `cc-switch.sh` before `codex.sh` so the managed Codex
-defaults land on top of the synced provider template:
+`install.sh` does not modify `cc-switch` or Codex configuration (see
+[ADR 0015](decisions/0015-split-install-from-machine-setup.md)). Run
+`scripts/setup/cc-switch.sh` explicitly when configuring `cc-switch` on WSL:
 
 ```bash
 ./scripts/setup/cc-switch.sh
-./scripts/setup/codex.sh --root ~/projects --max-depth 3
+./scripts/setup/cc-switch.sh --help
 ```
 
-For WSL2 Codex remote control through a Windows v2rayN HTTP proxy, let
-`codex.sh` probe common proxy ports or pass `--proxy-url` explicitly (see
-[CODEX_WSL2_PROXY.md](CODEX_WSL2_PROXY.md)):
+By default, `scripts/setup/cc-switch.sh` runs three steps in order:
 
-```bash
-CODEX_PROXY_PORTS="7897 7890 7891 10809 10808 8080" \
-  ./scripts/setup/codex.sh --root ~/projects --proxy-wrapper auto
-```
+1. **Update `cc-switch-cli`** (skip with `--no-update`): downloads and runs the
+   latest `cc-switch-cli` GitHub release installer. Proxy probing for the
+   release download defaults to `--update-proxy auto` (probe candidate ports
+   from `--proxy-ports` / `CODEX_PROXY_PORTS`, or use `--proxy-url` /
+   `CODEX_PROXY_URL`, falling back to a direct download; use `always` or
+   `never` to require or disable the proxy).
+2. **Normalize Codex provider templates** (skip with `--no-templates`): opens
+   `${CC_SWITCH_DB_PATH:-~/.cc-switch/cc-switch.db}` and updates every
+   `providers` row where `app_type = 'codex'` to set top-level defaults
+   (`service_tier`, `model_context_window`, `model_auto_compact_token_limit`,
+   `model_auto_compact_token_limit_scope`), keep `supports_websockets = true` on
+   all `[model_providers.*]` tables, and ensure `requires_openai_auth = true`
+   (removing `env_key`) on the target provider table (`custom` by default,
+   override via `CODEX_MODEL_PROVIDER_ID`).
+3. **Sync the active Codex provider to `~/.codex/config.toml`** (skip with
+   `--no-sync` or `SYNC_CC_SWITCH_CODEX_CURRENT=0`): reads the active provider
+   via `cc-switch provider current -a codex`, runs
+   `cc-switch provider switch -a codex <id>`, and re-applies provider
+   auth/WebSocket normalization to `${CODEX_HOME:-~/.codex}/config.toml`.
 
-`setup/codex.sh` patches `~/.codex/config.toml` with AutoReview defaults
-(`approval_policy`, `sandbox_mode`, `approvals_reviewer`), model and reasoning
-defaults, streaming resilience (`stream_idle_timeout_ms = 1800000`,
-`stream_max_retries = 20`, `supports_websockets = true`), and `[features]`
-(`fast_mode`, `hooks`, `memories = false`, `goals`, `terminal_resize_reflow`,
-`remote_control`). Individual values can be overridden with environment
-variables (`CODEX_APPROVAL_POLICY`, `CODEX_SANDBOX_MODE`,
-`CODEX_APPROVALS_REVIEWER`, `CODEX_MODEL`, `CODEX_MODEL_REASONING_EFFORT`,
-`CODEX_SERVICE_TIER`, `CODEX_STREAM_IDLE_TIMEOUT_MS`,
-`CODEX_STREAM_MAX_RETRIES`, `CODEX_MODEL_PROVIDER_ID`,
-`CODEX_FEATURE_*`). See [CODEX_AUTOREVIEW_DEFAULT.md](CODEX_AUTOREVIEW_DEFAULT.md)
-and [CODEX_REMOTE_CONTROL.md](CODEX_REMOTE_CONTROL.md).
+| Flag | Effect |
+|---|---|
+| `--no-update` | Skip downloading/updating `cc-switch-cli`. |
+| `--no-templates` | Skip normalizing `~/.cc-switch/cc-switch.db` Codex provider templates. |
+| `--no-sync` | Skip syncing the current `cc-switch` Codex provider to `~/.codex/config.toml`. |
+| `--update-proxy MODE` | Release download proxy mode: `auto` (default), `always`, or `never`. |
+| `--proxy-url URL` | Explicit proxy URL for the release download. |
+| `--proxy-ports LIST` | Space-separated local proxy ports to probe (default `"7897 7890 7891 10809 10808 8080"`). |
 
 ## Stateless Bash Guard Registration
 
@@ -126,19 +127,3 @@ the user:
 Both launchers are stateless and project-scoped: they walk up from the event's
 `cwd` (following linked git worktrees back to the main checkout) to
 `.claude/hooks/bash_guard.py`. Projects without that wrapper are unguarded.
-
-## Native Win11 Codex App
-
-WSL installs never touch `/mnt/c` Windows profiles. From native Windows
-PowerShell:
-
-```powershell
-scripts\install-win11.ps1
-```
-
-This checks that `USERPROFILE`, `CODEX_HOME`, and the CC Switch database belong
-to the same native Windows profile, copies `skills\manage-worktrees` and
-`bin\agent-wt.ps1`, installs
-`C:\AppsExternal\automation\_diagnostics\restart-codex-manual-remote.ps1`, and
-disables Codex App remote auto-connect (`-NoCodexManualRemoteConnect` skips the
-remote-connect helper).

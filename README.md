@@ -29,13 +29,11 @@ Include `--claude-code existing` (or `latest`) to also write
 all 20 shipped skills into `~/.agents/skills/` (plus `~/.claude/skills/` when
 `~/.claude` exists or `--claude-code` is enabled, and
 `${CODEX_HOME:-~/.codex}/skills/manage-worktrees` when Codex home exists).
-Codex and cc-switch machine setup are separate scripts you run on purpose
-(`scripts/setup/codex.sh`, `scripts/setup/cc-switch.sh`; each has `--help`);
-see [ADR 0015](docs/decisions/0015-split-install-from-machine-setup.md).
-
-Native Win11 Codex App setup uses `scripts/install-win11.ps1` from Windows
-PowerShell. Read [installation](docs/INSTALLATION.md) for the install-root
-symlink layout, backup behavior, and options.
+Optional `cc-switch` setup is a separate script you run on purpose
+(`scripts/setup/cc-switch.sh`; see `--help` and
+[ADR 0015](docs/decisions/0015-split-install-from-machine-setup.md)). Read
+[installation](docs/INSTALLATION.md) for the install-root symlink layout,
+backup behavior, and options.
 
 ## Components
 

@@ -4,7 +4,7 @@ Use the guides below for implemented behavior. Repository code and its current
 usage/interface documentation describe the system; task PRDs, checklists and
 private reports describe bounded development work and are not deployment proof.
 
-- [Installation](INSTALLATION.md): WSL-local installer, launchers, `claude_guard` link, 20 shipped skills and machine setup helpers.
+- [Installation](INSTALLATION.md): WSL-local installer, launchers, `claude_guard` link, 20 shipped skills and optional `cc-switch` setup.
 - [Claude Code adapter](CLAUDE_CODE_ADAPTER.md): managed rule file, skill links and settings on WSL.
 - [Learning and writing skills](LEARNING_WORKFLOW.md): the six plain learning/writing skills, their ownership and installation.
 - [Architecture decisions](decisions/README.md): adopted choices and their reasons.
@@ -12,10 +12,6 @@ private reports describe bounded development work and are not deployment proof.
 
 ## Platform and operation guides
 
-- [Codex defaults](CODEX_AUTOREVIEW_DEFAULT.md): approval posture, streams and configuration.
-- [WSL2 proxy](CODEX_WSL2_PROXY.md): host-specific Windows proxy access.
-- [Remote control](CODEX_REMOTE_CONTROL.md): standalone CLI and app-server setup.
-- [Browser tools](CODEX_PLAYWRIGHT_TOOLS.md): machine-local Playwright/Chromium setup.
 - [Managed worktrees](GIT_WORKTREE_AND_AGENT_WT_GUIDE.md): admission, layout and audit.
 - [ci-watch](CI_WATCH.md): wait for a PR's GitHub checks in the background; exit codes.
 

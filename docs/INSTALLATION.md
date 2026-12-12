@@ -14,7 +14,7 @@ From the repository checkout:
 ./scripts/install.sh --check
 ```
 
-To also install and verify the Claude Code context view and rules link:
+To also install and verify `~/.claude/rules/agent-tools.md` and Claude skill links:
 
 ```bash
 ./scripts/install.sh --claude-code existing
@@ -23,12 +23,11 @@ To also install and verify the Claude Code context view and rules link:
 
 ### What `scripts/install.sh` manages
 
-1. **Software install root**: copies shipped directories (`bin`, `claude_guard`,
-   `scripts`, `docs`, `skills`, `adapters`, `shared`) and `README.md` into
-   `~/.local/lib/agent-tools` (override with `--install-dir` or
-   `AGENT_TOOLS_INSTALL_ROOT`) using a manifest (`.agent-tools-manifest.json`).
-   Logs stay in the data root (`~/.local/share/agent-tools`). Overlapping
-   install and data roots are refused before any write.
+1. **Install root symlink**: symlinks `~/.local/lib/agent-tools` (override with
+   `--install-dir` or `AGENT_TOOLS_INSTALL_ROOT`; must be an absolute path)
+   directly to the repository checkout. Any pre-existing plain directory at the
+   install root is moved to `~/.agent-tools-backups/agent-tools-<ts>` before
+   linking. Installing never copies files or writes inside the checkout.
 2. **Launchers on `PATH` (`~/.local/bin/`)**:
    - `agent-wt` -> `~/.local/lib/agent-tools/bin/agent-wt` (skipped by `--no-agent-wt`)
    - `ci-watch` -> `~/.local/lib/agent-tools/bin/ci-watch` (skipped by `--no-agent-wt`)
@@ -39,7 +38,7 @@ To also install and verify the Claude Code context view and rules link:
 3. **Legacy `claude_guard` import path**:
    - `~/.local/lib/claude_guard` -> `~/.local/lib/agent-tools/claude_guard`
    so existing project wrappers that `sys.path.insert(0, os.path.expanduser("~/.local/lib"))`
-   resolve directly to the installed engine. Any pre-existing plain directory or
+   resolve directly to the linked engine. Any pre-existing plain directory or
    file at a managed launcher or `~/.local/lib/claude_guard` is backed up to
    `~/.agent-tools-backups/<name>-<ts>` before linking.
 4. **User-level skills (20 total)** via `scripts/install_skills.py` (skipped by
@@ -62,14 +61,15 @@ To also install and verify the Claude Code context view and rules link:
    verifies `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, and Agent Core skill
    links, invoking Agent Core's installer only when links are missing and no
    conflicts exist.
-6. **Data-root cleanup**: if an earlier release was installed inside
-   `~/.local/share/agent-tools`, released copies are removed and modified copies
-   are archived under `archives/legacy-install-<stamp>/`; user data and unknown
-   entries stay untouched.
+6. **Legacy `~/.local/share/agent-tools` cleanup**: Agent Tools no longer uses a
+   separate data directory. If `~/.local/share/agent-tools` exists during
+   install, an empty directory (or one containing only an empty `logs/`
+   subdirectory) is removed, and any non-empty directory is moved to
+   `~/.agent-tools-backups/agent-tools-share-<ts>`.
 
-`scripts/install.sh --check` is read-only and exits `1` on any install-root
-manifest drift, missing or mispointed launcher / `claude_guard` / skill link,
-or software left in the data root.
+`scripts/install.sh --check` is read-only and exits `1` if the install-root
+symlink drifts, any managed launcher / `claude_guard` / skill link or optional
+Claude rule file drifts, or `~/.local/share/agent-tools` still exists.
 
 ## Optional Machine Setup Scripts
 

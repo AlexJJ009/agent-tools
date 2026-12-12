@@ -52,9 +52,9 @@ Partial skips remain visible and do not establish platform coverage.
 | Suite | Reason to keep this boundary | Thinner execution / limits |
 |---|---|---|
 | `bash-guard` | Stateless PreToolUse engine (`claude_guard`) and launchers (`claude-bash-guard`, `acp-bash-guard`) must enforce project rules and emit runtime-specific refusal wire formats | In-process rule tests plus subprocess wire tests against temporary fixture checkouts |
-| `claude-adapter` | Settings edits, skill links and the generated context view touch the user's Claude profile and must keep foreign settings and entries | Temporary profiles with fixture install roots; no Claude CLI writes |
+| `claude-adapter` | Settings edits, skill links and the managed rule file touch the user's Claude profile and must keep foreign settings and entries | Temporary profiles with fixture install roots; no Claude CLI writes |
 | `ci-watch` | GitHub PR check polling must distinguish pass (0), failure (1), and absent checks (2) | Deterministic stubbed `gh` responses in temporary directories |
-| `installation` | Install/data root separation, manifest sync, launcher and `claude_guard` symlinks, 20-skill linking, and plain-directory backup affect user state | Isolated temporary HOME profiles running `scripts/install.sh` and `scripts/install_skills.py` |
+| `installation` | Direct checkout install-root symlink, legacy `~/.local/share/agent-tools` cleanup, launcher and `claude_guard` symlinks, 20-skill linking, and plain-directory backup affect user state | Isolated temporary HOME profiles running `scripts/install.sh` and `scripts/install_skills.py` |
 | `worktrees` | Git worktree operations must respect paths, ownership, unsupported flags and existing state | Temporary Git repositories on component/installer changes |
 
 No green CI run establishes coverage of product behavior for which no test exists.

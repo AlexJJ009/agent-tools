@@ -45,8 +45,9 @@ draft, revision and argument review without teaching state.
 
 ## Installation
 
-`scripts/install.sh` copies all 20 shipped skills (including these six learning
-and writing skills) to `~/.local/lib/agent-tools/skills/<name>` and
+`scripts/install.sh` symlinks `~/.local/lib/agent-tools` directly to the
+repository checkout so all 20 shipped skills (including these six learning and
+writing skills) are exposed at `~/.local/lib/agent-tools/skills/<name>`, and
 `scripts/install_skills.py` links them into `~/.agents/skills/<name>` (and
 `~/.claude/skills/<name>` when `~/.claude` exists or `--claude-code` is used;
 `--no-learning-skills` skips skill linking).

@@ -2,7 +2,7 @@
 
 Date: 2026-11-13
 
-Status: Accepted; amends the "kept" list of [0012](0012-retire-workflow-runtime.md)
+Status: Accepted; amends the "kept" list of [0012](0012-retire-workflow-runtime.md) (extended by the 2026-12-12 update to [0012](0012-retire-workflow-runtime.md) retiring manifest-copy and data-root layout machinery)
 
 ## Context and Problem Statement
 

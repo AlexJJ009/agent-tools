@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs Agent Tools for WSL/Linux. Optional cc-switch setup lives in scripts/setup/cc-switch.sh.
+# Installs Agent Tools for WSL/Linux.
 set -euo pipefail
 
 SOURCE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,9 +14,48 @@ AGENT_WT_STATUS=""
 CI_WATCH_STATUS=""
 BASH_GUARD_STATUS=""
 LOCAL_BIN_PATH_STATUS=""
+PYTHON_BIN="${PYTHON_BIN:-}"
 
-# select_python_bin
-source "$SOURCE_DIR/scripts/setup/lib.sh"
+select_python_bin() {
+  local candidate
+
+  if [[ -n "$PYTHON_BIN" ]]; then
+    return
+  fi
+
+  # Prefer 3.11+; 3.10 still works for the installer helpers.
+  # Glob uv-managed interpreters read-only so selecting Python writes no cache.
+  local minor uv_dir="${UV_PYTHON_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/uv/python}"
+  local -a uv_pythons=()
+  shopt -s nullglob
+  uv_pythons=("$uv_dir"/cpython-3.*/bin/python3)
+  shopt -u nullglob
+  for minor in 11 10; do
+    for candidate in python3.13 python3.12 python3.11 python3.10 python3 python ${uv_pythons[@]+"${uv_pythons[@]}"}; do
+      if command -v "$candidate" >/dev/null 2>&1 && "$candidate" - "$minor" <<'PY' >/dev/null 2>&1; then
+import sys
+raise SystemExit(0 if sys.version_info >= (3, int(sys.argv[1])) else 1)
+PY
+        PYTHON_BIN="$candidate"
+        if [[ "$minor" == 10 ]]; then
+          echo "WARNING: no Python 3.11+ found; using $PYTHON_BIN." >&2
+        fi
+        return 0
+      fi
+    done
+  done
+
+  for candidate in python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      PYTHON_BIN="$candidate"
+      echo "WARNING: no Python 3.10+ found; falling back to $PYTHON_BIN." >&2
+      return
+    fi
+  done
+
+  PYTHON_BIN="python"
+  echo "WARNING: no Python executable found on PATH before selecting fallback: $PYTHON_BIN." >&2
+}
 
 configure_local_bin_path() {
   local local_bin="${LOCAL_BIN_DIR:-$HOME/.local/bin}"
@@ -339,11 +378,10 @@ verify_agent_core_entries() {
   local codex_src="$AGENT_CORE_DIR/adapters/codex/AGENTS.md"
   local claude_dst="$HOME/.claude/CLAUDE.md"
   local codex_dst="$HOME/.codex/AGENTS.md"
-  local skills_src_dir="$AGENT_CORE_DIR/skills"
 
   local missing=()
   local conflicts=()
-  local pair dst src current expected skill_src skill_name
+  local pair dst src current expected
 
   for pair in "$claude_dst|$claude_src" "$codex_dst|$codex_src"; do
     dst="${pair%|*}"
@@ -361,29 +399,9 @@ verify_agent_core_entries() {
     fi
   done
 
-  if [[ -d "$skills_src_dir" ]]; then
-    for skill_src in "$skills_src_dir"/*; do
-      [[ -d "$skill_src" ]] || continue
-      skill_name="$(basename -- "$skill_src")"
-      for dst in "$HOME/.codex/skills/$skill_name" "$HOME/.claude/skills/$skill_name"; do
-        if [[ -L "$dst" ]]; then
-          current="$(readlink -f -- "$dst" 2>/dev/null || true)"
-          expected="$(readlink -f -- "$skill_src" 2>/dev/null || true)"
-          if [[ -z "$current" || "$current" != "$expected" ]]; then
-            conflicts+=("$dst -> $(readlink -- "$dst") (expected target inside $skills_src_dir)")
-          fi
-        elif [[ -e "$dst" ]]; then
-          conflicts+=("$dst exists as a regular file/directory, not a symlink")
-        else
-          missing+=("$dst")
-        fi
-      done
-    done
-  fi
-
   if [[ ${#conflicts[@]} -gt 0 ]]; then
     AGENT_CORE_ENTRIES_STATUS="conflict; not auto-running agent-core install.sh"
-    printf '%s\n' "agent-core entries/skills have conflicts; not auto-running $install_script:" >&2
+    printf '%s\n' "agent-core entries have conflicts; not auto-running $install_script:" >&2
     local c
     for c in "${conflicts[@]}"; do
       printf '  %s\n' "$c" >&2
@@ -392,11 +410,11 @@ verify_agent_core_entries() {
   fi
 
   if [[ ${#missing[@]} -gt 0 ]]; then
-    printf 'agent-core entries/skills missing; running %s\n' "$install_script"
+    printf 'agent-core entries missing; running %s\n' "$install_script"
     bash "$install_script"
     AGENT_CORE_ENTRIES_STATUS="installed via $install_script"
   else
-    AGENT_CORE_ENTRIES_STATUS="entries and skills already linked to $AGENT_CORE_DIR"
+    AGENT_CORE_ENTRIES_STATUS="entries already linked to $AGENT_CORE_DIR"
   fi
 }
 
@@ -407,8 +425,7 @@ Usage:
 
 Installs Agent Tools: the install root, launchers on PATH (agent-wt, ci-watch,
 claude-bash-guard, acp-bash-guard), ~/.local/lib/claude_guard compatibility link,
-user-level skills, and the optional Claude Code adapter. It does not configure
-cc-switch or Codex providers; run scripts/setup/cc-switch.sh for that.
+user-level skills, and the optional Claude Code adapter.
 
 Options:
   --install-dir PATH       Symlink the install root at PATH to this checkout.

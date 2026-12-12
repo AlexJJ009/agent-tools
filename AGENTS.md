@@ -16,9 +16,8 @@ Use `docs/README.md` for current system docs and decisions.
 
 - Machine proxy configuration belongs to `win11-v2rayn` and
   `server-proxy-config` (ADR 0011). This repository does not maintain machine
-  proxy configuration or a Codex proxy wrapper; `scripts/setup/cc-switch.sh`
-  only probes candidate proxy ports (or uses `CODEX_PROXY_URL` /
-  `CODEX_PROXY_PORTS`) when downloading `cc-switch-cli` releases.
+  proxy configuration, a Codex proxy wrapper, or `cc-switch` database/config
+  mutation scripts.
 
 - Keep Agent Tools hooks stateless (ADR 0012). The PreToolUse Bash guard
   (`claude_guard/`, `bin/claude-bash-guard`, `bin/acp-bash-guard`) holds no
@@ -28,10 +27,3 @@ Use `docs/README.md` for current system docs and decisions.
 - All 20 shipped skills (13 `pstack-*`, `manage-worktrees`, and 6 learning and
   writing skills) are symlinked from `~/.local/lib/agent-tools/skills/` by
   `scripts/install_skills.py`.
-
-- Optional `cc-switch` setup (`scripts/setup/cc-switch.sh`) preserves
-  `supports_websockets = true` across `[model_providers.*]` tables and
-  `requires_openai_auth = true` (removing `env_key`) on the target provider
-  (`custom` by default) when normalizing `~/.cc-switch/cc-switch.db` Codex
-  provider templates and syncing the active provider to
-  `${CODEX_HOME:-~/.codex}/config.toml`.

@@ -4,7 +4,7 @@ Use the guides below for implemented behavior. Repository code and its current
 usage/interface documentation describe the system; task PRDs, checklists and
 private reports describe bounded development work and are not deployment proof.
 
-- [Installation](INSTALLATION.md): WSL-local installer, launchers, `claude_guard` link, 20 shipped skills and optional `cc-switch` setup.
+- [Installation](INSTALLATION.md): WSL-local installer, launchers, `claude_guard` link, and 20 shipped skills.
 - [Claude Code adapter](CLAUDE_CODE_ADAPTER.md): managed rule file, skill links and settings on WSL.
 - [Learning and writing skills](LEARNING_WORKFLOW.md): the six plain learning/writing skills, their ownership and installation.
 - [Architecture decisions](decisions/README.md): adopted choices and their reasons.

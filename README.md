@@ -29,9 +29,9 @@ Include `--claude-code existing` (or `latest`) to also write
 all 20 shipped skills into `~/.agents/skills/` (plus `~/.claude/skills/` when
 `~/.claude` exists or `--claude-code` is enabled, and
 `${CODEX_HOME:-~/.codex}/skills/manage-worktrees` when Codex home exists).
-Optional `cc-switch` setup is a separate script you run on purpose
-(`scripts/setup/cc-switch.sh`; see `--help` and
-[ADR 0015](docs/decisions/0015-split-install-from-machine-setup.md)). Read
+`install.sh` does not modify `cc-switch` or Codex provider configuration
+(`cc-switch` 5.13+ manages its own updates, backups, and common config snippets
+natively via `cc-switch update` and `cc-switch config`). Read
 [installation](docs/INSTALLATION.md) for the install-root symlink layout,
 backup behavior, and options.
 

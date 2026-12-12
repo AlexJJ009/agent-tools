@@ -2,8 +2,7 @@
 
 Agent Tools is installed locally on WSL for the current Unix user (WSL installs
 never touch `/mnt/c` Windows profiles). Component guides explain their own
-behavior; this guide covers `scripts/install.sh` and the optional `cc-switch`
-setup script.
+behavior; this guide covers `scripts/install.sh`.
 
 ## Install on WSL
 
@@ -58,9 +57,8 @@ To also install and verify `~/.claude/rules/agent-tools.md` and Claude skill lin
      owned roots are preserved.
 5. **Agent Core check** (skipped by `--no-agent-core`): if
    `~/agent-core/scripts/install.sh` exists (override via `AGENT_CORE_HOME`),
-   verifies `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, and Agent Core skill
-   links, invoking Agent Core's installer only when links are missing and no
-   conflicts exist.
+   verifies `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` links, invoking
+   Agent Core's installer only when links are missing and no conflicts exist.
 6. **Legacy `~/.local/share/agent-tools` cleanup**: Agent Tools no longer uses a
    separate data directory. If `~/.local/share/agent-tools` exists during
    install, an empty directory (or one containing only an empty `logs/`
@@ -71,47 +69,11 @@ To also install and verify `~/.claude/rules/agent-tools.md` and Claude skill lin
 symlink drifts, any managed launcher / `claude_guard` / skill link or optional
 Claude rule file drifts, or `~/.local/share/agent-tools` still exists.
 
-## Optional Machine Setup (`scripts/setup/cc-switch.sh`)
-
-`install.sh` does not modify `cc-switch` or Codex configuration (see
-[ADR 0015](decisions/0015-split-install-from-machine-setup.md)). Run
-`scripts/setup/cc-switch.sh` explicitly when configuring `cc-switch` on WSL:
-
-```bash
-./scripts/setup/cc-switch.sh
-./scripts/setup/cc-switch.sh --help
-```
-
-By default, `scripts/setup/cc-switch.sh` runs three steps in order:
-
-1. **Update `cc-switch-cli`** (skip with `--no-update`): downloads and runs the
-   latest `cc-switch-cli` GitHub release installer. Proxy probing for the
-   release download defaults to `--update-proxy auto` (probe candidate ports
-   from `--proxy-ports` / `CODEX_PROXY_PORTS`, or use `--proxy-url` /
-   `CODEX_PROXY_URL`, falling back to a direct download; use `always` or
-   `never` to require or disable the proxy).
-2. **Normalize Codex provider templates** (skip with `--no-templates`): opens
-   `${CC_SWITCH_DB_PATH:-~/.cc-switch/cc-switch.db}` and updates every
-   `providers` row where `app_type = 'codex'` to set top-level defaults
-   (`service_tier`, `model_context_window`, `model_auto_compact_token_limit`,
-   `model_auto_compact_token_limit_scope`), keep `supports_websockets = true` on
-   all `[model_providers.*]` tables, and ensure `requires_openai_auth = true`
-   (removing `env_key`) on the target provider table (`custom` by default,
-   override via `CODEX_MODEL_PROVIDER_ID`).
-3. **Sync the active Codex provider to `~/.codex/config.toml`** (skip with
-   `--no-sync` or `SYNC_CC_SWITCH_CODEX_CURRENT=0`): reads the active provider
-   via `cc-switch provider current -a codex`, runs
-   `cc-switch provider switch -a codex <id>`, and re-applies provider
-   auth/WebSocket normalization to `${CODEX_HOME:-~/.codex}/config.toml`.
-
-| Flag | Effect |
-|---|---|
-| `--no-update` | Skip downloading/updating `cc-switch-cli`. |
-| `--no-templates` | Skip normalizing `~/.cc-switch/cc-switch.db` Codex provider templates. |
-| `--no-sync` | Skip syncing the current `cc-switch` Codex provider to `~/.codex/config.toml`. |
-| `--update-proxy MODE` | Release download proxy mode: `auto` (default), `always`, or `never`. |
-| `--proxy-url URL` | Explicit proxy URL for the release download. |
-| `--proxy-ports LIST` | Space-separated local proxy ports to probe (default `"7897 7890 7891 10809 10808 8080"`). |
+`scripts/install.sh` does not modify `cc-switch` or Codex provider
+configuration; `cc-switch` 5.13+ manages its own updates, backups, and common
+config snippets natively via `cc-switch update` and `cc-switch config` (see
+[ADR 0012](decisions/0012-retire-workflow-runtime.md) and
+[ADR 0015](decisions/0015-split-install-from-machine-setup.md)).
 
 ## Stateless Bash Guard Registration
 

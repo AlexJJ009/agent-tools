@@ -162,6 +162,17 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(self.run_install('--install-dir', str(self.checkout), '--check').returncode, 0)
         self.assertEqual(self.checkout_status(), '')
 
+    def test_ancestor_symlink_install_dir_resolving_to_checkout_passes_install_and_check(self):
+        alias_parent = self.base / 'checkout-parent-link'
+        alias_parent.symlink_to(self.checkout.parent)
+        alias_install = alias_parent / self.checkout.name
+        self.assertFalse(alias_install.is_symlink())
+        self.assertEqual(alias_install.resolve(), self.checkout)
+        self.run_install('--install-dir', str(alias_install))
+        self.assertEqual(self.run_install('--install-dir', str(alias_install), '--check').returncode, 0)
+        self.assertEqual(os.readlink(self.home / '.local/bin/agent-wt'), str(alias_install / 'bin/agent-wt'))
+        self.assertEqual(self.checkout_status(), '')
+
     def test_live_wsl_migration_upgrades_manifest_copy_rule_symlink_and_empty_share_dir(self):
         # Mirror live WSL pre-cutover state: plain manifest-copied ~/.local/lib/agent-tools,
         # rule symlink -> ~/.local/lib/agent-tools/claude/context.md, empty ~/.local/share/agent-tools/logs,
@@ -300,7 +311,7 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(self.run_install('--no-agent-wt', '--check').returncode, 0)
 
     def test_relative_or_retired_install_dir_is_refused_before_writes(self):
-        for target in ('relative/path', str(self.share)):
+        for target in ('relative/path', str(self.share), str(self.share / 'nested')):
             with self.subTest(target=target):
                 before = snapshot(self.home)
                 result = self.run_install('--install-dir', target, check=False)

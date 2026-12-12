@@ -245,7 +245,9 @@ check_managed_links() {
 check_install_root() {
   local drift=0
   if [[ "$INSTALL_LOGICAL" != "$SOURCE_REAL" ]]; then
-    if [[ ! -L "$INSTALL_LOGICAL" ]]; then
+    if [[ ! -L "$INSTALL_LOGICAL" && -d "$INSTALL_LOGICAL" && "$(cd "$INSTALL_LOGICAL" && pwd -P)" == "$SOURCE_REAL" ]]; then
+      :
+    elif [[ ! -L "$INSTALL_LOGICAL" ]]; then
       echo "install root is not a symlink: $INSTALL_LOGICAL (expected -> $SOURCE_REAL)" >&2
       drift=1
     else
@@ -503,8 +505,8 @@ import sys
 print(os.path.abspath(os.path.expanduser(sys.argv[1])))
 PY
 )"
-if [[ "$INSTALL_LOGICAL" == "$LEGACY_SHARE_DIR" ]]; then
-  echo "install root cannot use retired path: $LEGACY_SHARE_DIR" >&2
+if [[ "$INSTALL_LOGICAL" == "$LEGACY_SHARE_DIR" || "$INSTALL_LOGICAL" == "$LEGACY_SHARE_DIR"/* ]]; then
+  echo "install root cannot use retired path: $INSTALL_LOGICAL" >&2
   exit 1
 fi
 

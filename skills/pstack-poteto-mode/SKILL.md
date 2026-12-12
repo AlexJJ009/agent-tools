@@ -97,14 +97,14 @@ Paseo MCP tool prefixes (`mcp__paseo__*` vs `mcp_paseo_*`), provider/model IDs, 
 | Role | Model | When to use | Via |
 |---|---|---|---|
 | **Orchestrator** | Opus 5.5 or Gemini 4 Neon | Design, dispatch, review, merge decisions. Does not write code. | Paseo agent (this session) |
-| **Primary worker** | Opus 5.5 or Gemini 4 Neon | Peer models for tasks requiring judgment: implementation with design decisions, review, investigation, writing docs/ADRs | Paseo `create_agent` |
+| **Primary worker** | Opus 5.5 or Gemini 4 Neon | Peer models for tasks requiring judgment: implementation with design decisions, review, investigation | Paseo `create_agent` |
 | **Worker subagents** | Sonnet 5.5 (default), Haiku 5.5 (simple tasks) | Lightweight subtasks spawned inside a worker session | Native `Agent` tool (`model: "sonnet"` / `"haiku"`) |
 | **Mechanical worker** | Sonnet 5.5 | Execution with no design decision: implement a clear spec, watch a deploy, submit Runs, register site literals, adapt tests, read logs, sweep directories, run the verification skill against real artifacts. Never writes docs or user-facing text. | Paseo `create_agent` |
 | **Independent reviewer** | Cross-family peer (Gemini 4 Neon when Claude orchestrates; Opus 5.5 when Gemini orchestrates) | Read-only second opinion from a different model family: high-risk changes (security, verification harness changes, ADRs) and premise checks on a brief before dispatch. Never writes code. | Paseo `create_agent` |
 
 How to apply it:
 
-- **Pick the cheapest role that does the job reliably.** A clear spec with fixed deciding tests, or a run of commands with known expected output, goes to Sonnet 5.5. A task that needs a design decision, a judgment call, or reader-facing text goes to Opus 5.5 or Gemini 4 Neon (peer primary workers). A high-risk change gets a cross-family review in addition to the fresh-agent review, not instead of it.
+- **Pick the cheapest role that does the job reliably.** A clear spec with fixed deciding tests, or a run of commands with known expected output, goes to Sonnet 5.5. A task that needs a design decision or a judgment call goes to Opus 5.5 or Gemini 4 Neon (peer primary workers). A high-risk change gets a cross-family review in addition to the fresh-agent review, not instead of it.
 - **Dispatch syntax and settings.** Read `~/agent-core/shared/PASEO_ORCHESTRATION.md` for Paseo MCP prefixes, provider/model IDs, `modeId`, and `thinkingOptionId` effort levels.
 - **Where workers run.** Every worker runs where the project says code is written (phai-relay: WSL, so a Paseo agent on the WSL daemon). A job whose input lives on a server reaches it through the project's remote-command tool (phai-relay: `phai-ssh`) and reports what it read.
 - **Briefs and reports between agents are in English.** Replies to the user follow the project's language rule.

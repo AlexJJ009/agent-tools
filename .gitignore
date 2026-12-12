@@ -1,5 +1,4 @@
 .codex
-config/codex-fleet.targets.json
 logs/
 __pycache__/
 *.py[cod]

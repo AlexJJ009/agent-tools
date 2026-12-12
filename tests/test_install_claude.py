@@ -3,7 +3,6 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
-import shlex
 import sys
 import tempfile
 import unittest
@@ -34,7 +33,8 @@ class ClaudeInstallTests(unittest.TestCase):
         self.write(self.lib / 'shared/writing/reader-facing-contract.md', '# Contract fixture\n')
         self.settings_path = self.home / '.claude/settings.json'
         self.foreign = {'env': {'ANTHROPIC_API_KEY': 'test-only'}, 'model': 'fixture',
-                        'hooks': {'SessionStart': [{'hooks': [{'type': 'command', 'command': 'echo user'}]}]}}
+                        'hooks': {'PreToolUse': [{'matcher': 'Bash',
+                                                  'hooks': [{'type': 'command', 'command': 'claude-bash-guard'}]}]}}
         self.write(self.settings_path, json.dumps(self.foreign))
 
     @staticmethod
@@ -49,10 +49,6 @@ class ClaudeInstallTests(unittest.TestCase):
     def install(self):
         return adapter.install(self.home, self.core)
 
-    def retired_handler(self, event='Stop'):
-        script = self.lib / 'claude/native_hook.py'
-        return {'type': 'command', 'command': shlex.join([sys.executable, str(script), '--', 'learning-workflow-hook', event])}
-
     def test_install_check_idempotence_and_remove(self):
         self.assertEqual(self.install()['status'], 'updated')
         for name in skills.KEPT:
@@ -61,7 +57,6 @@ class ClaudeInstallTests(unittest.TestCase):
         self.assertEqual(os.readlink(self.home / '.claude/CLAUDE.md'), str(self.core_source.resolve()))
         context = (self.lib / 'claude/context.md').read_text()
         self.assertIn(str(self.lib / 'shared/writing/reader-facing-contract.md'), context)
-        self.assertNotIn('learning-workflow', context)
         before = self.snapshot()
         self.assertEqual(self.install()['status'], 'checked')
         self.assertEqual(self.snapshot(), before)
@@ -74,7 +69,7 @@ class ClaudeInstallTests(unittest.TestCase):
         for path in self.lib.glob('skills/*/SKILL.md'):
             self.assertTrue(path.is_file())
 
-    def test_install_registers_no_hooks_and_disables_memory_keeping_foreign_settings(self):
+    def test_install_preserves_foreign_hooks_and_disables_memory(self):
         initial = deepcopy(self.foreign)
         initial['autoMemoryEnabled'] = True
         self.write(self.settings_path, json.dumps(initial))
@@ -91,66 +86,47 @@ class ClaudeInstallTests(unittest.TestCase):
         self.install()
         self.assertIs(adapter.read_settings(self.home)['autoMemoryEnabled'], False)
 
-    def test_retired_hook_entries_are_removed_and_foreign_hooks_kept(self):
-        settings = deepcopy(self.foreign)
-        settings['hooks']['Stop'] = [{'hooks': [self.retired_handler()]},
-                                     {'hooks': [self.retired_handler(), {'type': 'command', 'command': 'echo mixed'}]}]
-        settings['hooks']['PreToolUse'] = [{'matcher': 'Bash', 'hooks': [self.retired_handler('PreToolUse')]}]
-        settings['hooks']['SessionStart'].append({'hooks': [
-            {'type': 'command', 'command': 'echo native_hook.py claude'}]})  # filename in shell data proves nothing
-        self.install()
-        self.write(self.settings_path, json.dumps(settings))
-        with self.assertRaisesRegex(ValueError, 'retired agent-tools hook'):
-            adapter.check(self.home, self.core)
-        self.install()
-        cleaned = adapter.read_settings(self.home)
-        self.assertEqual(cleaned['hooks']['Stop'], [{'hooks': [{'type': 'command', 'command': 'echo mixed'}]}])
-        self.assertNotIn('PreToolUse', cleaned['hooks'])
-        self.assertEqual(cleaned['hooks']['SessionStart'], settings['hooks']['SessionStart'])
-        backup = self.settings_path.with_name('settings.json.agent-tools-backup')
-        self.assertEqual(json.loads(backup.read_text()), settings)
-        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(self.install()['status'], 'checked')
-
-    def test_hooks_key_is_dropped_when_only_retired_entries_were_present(self):
-        settings = {'model': 'fixture', 'hooks': {'Stop': [{'hooks': [self.retired_handler()]}]}}
-        self.write(self.settings_path, json.dumps(settings))
-        self.install()
-        self.assertEqual(adapter.read_settings(self.home), {'model': 'fixture', 'autoMemoryEnabled': False})
-
-    def test_earlier_release_state_views_and_links_are_migrated(self):
-        legacy = self.home / '.local/share/agent-tools'
-        self.write(legacy / 'claude/native_hook.py', '# retired adapter\n')
-        self.write(self.lib / 'claude/native_hook.py', '# retired adapter\n')
-        self.write(self.lib / 'claude/.agent-tools-manifest.json', '{"files": {"native_hook.py": "x"}}\n')
-        self.write(self.home / adapter.OLD_STATE, '{}')
-        bundle = legacy / 'learning-workflow/skills'
-        self.write(bundle / 'academic-writing/SKILL.md', 'old')
-        skills_dir = self.home / '.claude/skills'
-        skills_dir.mkdir(parents=True)
-        (skills_dir / 'academic-writing').symlink_to(bundle / 'academic-writing')
-        (skills_dir / 'work-report').symlink_to(self.home / '.agents/skills/work-report')  # dangling
-        self.write(self.home / '.claude/skills/own-skill/SKILL.md', 'user skill')
-        old_context = legacy / 'claude/context.md'
-        self.write(old_context, 'old view')
-        rule = self.home / adapter.RULE
-        rule.parent.mkdir(parents=True)
-        rule.symlink_to(old_context)
-        self.install()
-        self.assertEqual(os.readlink(skills_dir / 'academic-writing'), str(self.lib / 'skills/academic-writing'))
-        self.assertFalse((skills_dir / 'work-report').is_symlink())
-        self.assertEqual((skills_dir / 'own-skill/SKILL.md').read_text(), 'user skill')
-        self.assertEqual(os.readlink(rule), str(self.lib / 'claude/context.md'))
-        self.assertFalse((legacy / 'claude/native_hook.py').exists())
-        self.assertFalse((self.lib / 'claude/native_hook.py').exists())
-        self.assertFalse((self.lib / 'claude/.agent-tools-manifest.json').exists())
-        self.assertFalse((self.home / adapter.OLD_STATE).exists())
-
-    def test_unmanaged_directory_in_the_way_is_preserved_and_reported(self):
+    def test_existing_real_skill_directories_are_replaced_or_backed_up(self):
+        # Identical plain directory (like current WSL ~/.claude/skills/pstack-*) -> replaced cleanly.
+        self.write(self.home / '.claude/skills/pstack-poteto-mode/SKILL.md', '# pstack-poteto-mode\n')
+        # Modified plain directory -> backed up to ~/.agent-tools-backups/ before linking.
         self.write(self.home / '.claude/skills/task-routing/SKILL.md', 'user copy')
+        self.install()
+        self.assertEqual(
+            os.readlink(self.home / '.claude/skills/pstack-poteto-mode'),
+            str(self.lib / 'skills/pstack-poteto-mode'),
+        )
+        self.assertEqual(
+            os.readlink(self.home / '.claude/skills/task-routing'),
+            str(self.lib / 'skills/task-routing'),
+        )
+        backups = list((self.home / '.agent-tools-backups').glob('task-routing-*'))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual((backups[0] / 'SKILL.md').read_text(), 'user copy')
+        self.assertEqual(list((self.home / '.agent-tools-backups').glob('pstack-poteto-mode-*')), [])
+
+    def test_checkout_skill_symlink_is_repointed_to_install_root(self):
+        # Live WSL has ~/.claude/skills/manage-worktrees -> ~/projects/agent-tools/skills/manage-worktrees.
+        checkout = self.base / 'checkout-agent-tools'
+        self.write(checkout / 'scripts/install_layout.py', '# layout marker\n')
+        self.write(checkout / 'skills/manage-worktrees/SKILL.md', '# checkout copy\n')
+        (self.home / '.claude/skills').mkdir(parents=True, exist_ok=True)
+        (self.home / '.claude/skills/manage-worktrees').symlink_to(checkout / 'skills/manage-worktrees')
+        self.install()
+        self.assertEqual(
+            os.readlink(self.home / '.claude/skills/manage-worktrees'),
+            str(self.lib / 'skills/manage-worktrees'),
+        )
+        self.assertEqual(adapter.check(self.home, self.core)['status'], 'checked')
+
+    def test_foreign_skill_symlink_is_preserved_and_reported(self):
+        foreign = self.home / 'custom/task-routing'
+        self.write(foreign / 'SKILL.md', 'custom')
+        (self.home / '.claude/skills').mkdir(parents=True, exist_ok=True)
+        (self.home / '.claude/skills/task-routing').symlink_to(foreign)
         with self.assertRaisesRegex(ValueError, 'Claude skill links missing or changed: task-routing'):
-            self.install()  # the final check reports the preserved entry
-        self.assertEqual((self.home / '.claude/skills/task-routing/SKILL.md').read_text(), 'user copy')
+            self.install()
+        self.assertEqual(os.readlink(self.home / '.claude/skills/task-routing'), str(foreign))
         self.assertTrue((self.home / '.claude/skills/academic-writing').is_symlink())
 
     def test_unrelated_global_context_imports_core_without_writing_through_link(self):

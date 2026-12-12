@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""PreToolUse guard for Antigravity ACP sessions, registered once in ~/.gemini/config/hooks.json.
+
+It holds no rules and no project list: it reads the ACP event, walks up from the event's `cwd` to that
+checkout's own `.claude/hooks/bash_guard.py`, and applies the rules Claude Code already applies there.
+See `claude_guard.acp` for the contract and why a Claude-shaped guard fails open under ACP.
+"""
+
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from claude_guard import acp  # noqa: E402
+
+if __name__ == "__main__":
+    raise SystemExit(acp.run_hook())

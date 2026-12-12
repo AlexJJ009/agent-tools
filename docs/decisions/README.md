@@ -38,17 +38,12 @@ task, not from writing an ADR. Record actual decisions, not invented alternative
 
 - [Current delivery scope for teaching validation](0002-current-delivery-validation.md) (superseded in part by 0012)
 - [One reader-facing writing contract](0003-reader-facing-writing.md) (superseded in part by 0012)
-- [Task state, application storage and process-material retirement](0004-task-runtime-application-storage.md) (superseded in part by 0012)
-- [Retire Linear Workflow (source removed 2026-10-03)](0006-retire-linear-workflow.md)
 - [One learning workflow with domain-specific methods](0009-learning-domain-ownership.md) (superseded in part by 0012)
-- [Record written materials in one application ledger](0010-material-ledger.md) (superseded by 0012)
 - [Keep machine proxy configuration in dedicated repositories](0011-proxy-configuration-ownership.md)
-- [Retire the task runtime, work reports and Codex desktop patches](0012-retire-workflow-runtime.md)
+- [Retire stateful workflow runtimes; keep stateless Bash guard and user-level skills](0012-retire-workflow-runtime.md)
 - [Retire evidence-anchor and the ReadPapers v1 teaching material](0013-retire-evidence-anchor-and-readpapers-v1.md)
 - [Remove one-off installer machinery and context sync](0014-remove-one-off-installer-machinery.md)
-- [Split the install from machine setup](0015-split-install-from-machine-setup.md)
+- [Split the install from machine setup](0015-split-install-from-machine-setup.md) (superseded in part by 0012)
 
-The 2026-09-30 consolidation folded 0001 and 0005 into 0004. Operational content
-from 0007 and 0008 remains in component guides and CONTRIBUTING; the applicable
-legacy/current workflow distinction is retained in 0006. Original records are
-available in Git history before this consolidation, not a second maintained set.
+Retired runtime records (0001, 0004, 0005, 0006, 0007, 0008, 0010) remain in Git
+history rather than as a second maintained archive.

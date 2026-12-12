@@ -31,13 +31,13 @@ SCHEMA = 'agent-tools.install-manifest/1'
 PRODUCER = 'agent-tools-installer'
 # Top-level items install.sh ships into the install root.
 SHIPPED_FILES = ('README.md',)
-RELOCATED_SCRIPTS = ('install.sh', 'pack.sh')
-SHIPPED_DIRS = ('bin', 'scripts', 'config', 'docs', 'skills', 'adapters', 'shared')
+RELOCATED_SCRIPTS = ('install.sh',)
+SHIPPED_DIRS = ('bin', 'claude_guard', 'scripts', 'docs', 'skills', 'adapters', 'shared')
 RETIRED = ('goal_plan', 'experiment_registry', 'agent_workflow', 'learning_workflow',
-           'project_adapters', 'codex_project_memory.py')
+           'project_adapters', 'codex_project_memory.py', 'config', 'pack.sh')
 BUNDLES = ('claude',)  # generated views owned by the Claude adapter inside the install root
 LEGACY_BUNDLES = ('learning-workflow', 'claude')  # bundle directories earlier releases put in the data root
-FOREIGN = ('codex_target_guard.py',)  # scripts/codex_fleet_guard.py helper
+FOREIGN = ()
 DATA = ('tasks.sqlite3', 'tasks.sqlite3-wal', 'tasks.sqlite3-shm', 'tasks.sqlite3-journal',
         'artifacts', 'cleanup', 'archives', 'materials', 'logs')
 SOFTWARE = SHIPPED_FILES + RELOCATED_SCRIPTS + SHIPPED_DIRS + RETIRED + LEGACY_BUNDLES

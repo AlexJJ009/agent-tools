@@ -1,5 +1,4 @@
-"""Install root separation, manifest sync and old data-root layout migration, in temporary profiles."""
-import json
+"""Install root separation, manifest sync, launcher/guard links, and layout checks in temporary profiles."""
 import os
 from pathlib import Path
 import shutil
@@ -12,13 +11,9 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts import install_layout as layout  # noqa: E402
+from scripts import install_skills as skills  # noqa: E402
 
-# Last main revision before the install root existed: its installer builds the old layout.
-OLD_RELEASE = '9ee7745'
 FLAGS = ('--no-agent-core',)
-# The old release's installer still configures the machine unless told not to.
-OLD_FLAGS = ('--no-fail2ban-hardening', '--no-cc-switch-update', '--no-codex-config', '--no-codex-here',
-             '--codex-proxy-wrapper', 'never', '--no-codex-remote-control', '--no-claude-desktop-ssh', '--no-agent-core')
 
 
 def profile_env(home):
@@ -30,13 +25,12 @@ def profile_env(home):
     crontab.write_text('#!/bin/sh\nif [ "$1" = "-l" ]; then cat "$HOME/test-crontab" 2>/dev/null; '
                        'else cat > "$HOME/test-crontab"; fi\n')
     crontab.chmod(0o755)
-    # The old release's report installer only warms its uv script environment.
-    uv = fake / 'uv'
-    uv.write_text('#!/bin/sh\nexit 0\n')
-    uv.chmod(0o755)
+    claude = fake / 'claude'
+    claude.write_text('#!/bin/sh\necho "claude 0.0.0-fixture"\n')
+    claude.chmod(0o755)
     env.update(HOME=str(home), PATH=f'{fake}{os.pathsep}{env["PATH"]}', CODEX_HOME=str(home / '.codex'),
                CC_SWITCH_DB_PATH=str(home / '.cc-switch/cc-switch.db'), TMUX_CONF=str(home / '.tmux.conf'),
-               PYTHON_BIN=sys.executable)  # hook commands record the interpreter that installed them
+               PYTHON_BIN=sys.executable)
     return env
 
 
@@ -117,7 +111,7 @@ class InstallerLayoutTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.base = Path(temporary.name)
+        self.base = Path(temporary.name).resolve()
         self.home = self.base / 'home'
         (self.home / 'projects').mkdir(parents=True)
         core = self.home / 'agent-core/adapters/claude/CLAUDE.md'
@@ -127,70 +121,78 @@ class InstallerLayoutTests(unittest.TestCase):
         self.data = self.home / '.local/share/agent-tools'
         self.lib = self.home / '.local/lib/agent-tools'
 
-    def run_install(self, *args, source=ROOT, check=True, env=None):
-        script = source / 'scripts/install.sh' if (source / 'scripts/install.sh').is_file() else source / 'install.sh'
-        flags = FLAGS if source == ROOT else ('--root', str(self.home / 'projects'), *OLD_FLAGS)
-        result = subprocess.run(['bash', str(script), *flags, *args], env=env or self.env, text=True,
-                                capture_output=True, timeout=300)
+    def run_install(self, *args, check=True, env=None):
+        script = ROOT / 'scripts/install.sh'
+        result = subprocess.run(['bash', str(script), *FLAGS, *args], env=env or self.env, text=True,
+                                capture_output=True, timeout=60)
         if check:
             self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
         return result
 
-    def run_python(self, script, *args, source=ROOT):
-        result = subprocess.run([sys.executable, str(source / script), *args], env=self.env, text=True,
-                                capture_output=True, timeout=300)
-        self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
-        return result
-
-    def old_layout(self):
-        """Build the layout earlier releases produced with --install-dir <data root>."""
-        old = self.base / 'old-release'
-        old.mkdir()
-        archive = subprocess.run(['git', '-C', str(ROOT), 'archive', OLD_RELEASE], capture_output=True)
-        if archive.returncode:
-            self.skipTest(f'old release {OLD_RELEASE} unavailable in this checkout')
-        subprocess.run(['tar', '-x', '-C', str(old)], input=archive.stdout, check=True)
-        self.run_install('--install-dir', str(self.data), source=old)
-        self.run_python('scripts/install_learning_workflow.py', '--with-hooks', source=old)
-        self.run_python('scripts/install_claude.py', '--install-packages', '--agent-core-home',
-                        str(self.home / 'agent-core'), source=old)
-        self.run_python('scripts/install_learning_workflow.py', '--check', source=old)
-        return old
-
-    def assert_no_data_root_consumers(self):
-        self.assertEqual(layout.references(self.home, self.data, texts=self.consumer_texts(),
-                                           links=self.consumer_links()), [])
-
-    def consumer_texts(self):
-        with patch.dict(os.environ, self.env, clear=True):
-            return layout.consumer_texts(self.home)
-
-    def consumer_links(self):
-        with patch.dict(os.environ, self.env, clear=True):
-            return layout.consumer_links(self.home)
-
-    def test_fresh_install_keeps_software_out_of_the_data_root(self):
+    def test_fresh_install_links_all_launchers_guard_and_skills_and_passes_check(self):
         installed = self.run_install()
         self.assertIn('ci-watch: ', installed.stdout)
+        self.assertIn('bash-guard: ', installed.stdout)
         self.assertTrue((self.lib / 'scripts/install.sh').is_file())
+        self.assertTrue((self.lib / 'claude_guard/protocol.py').is_file())
         self.assertTrue((self.lib / layout.MANIFEST).is_file())
-        self.assertFalse(any(self.data.glob('*.sh')) if self.data.exists() else False)
         self.assertEqual(layout.classify(self.data)['software'], [])
-        for launcher in ('agent-wt', 'ci-watch'):
+        for launcher in ('agent-wt', 'ci-watch', 'claude-bash-guard', 'acp-bash-guard'):
             installed_launcher = self.home / '.local/bin' / launcher
-            self.assertTrue(installed_launcher.is_symlink())
+            self.assertTrue(installed_launcher.is_symlink(), f'not symlink: {installed_launcher}')
             self.assertEqual(installed_launcher.resolve(), self.lib / 'bin' / launcher)
             self.assertTrue(os.access(installed_launcher, os.X_OK))
+        guard_link = self.home / '.local/lib/claude_guard'
+        self.assertTrue(guard_link.is_symlink())
+        self.assertEqual(os.readlink(guard_link), str(self.lib / 'claude_guard'))
+        for name in skills.KEPT:
+            self.assertEqual(os.readlink(self.home / '.agents/skills' / name), str(self.lib / 'skills' / name))
         self.assertEqual(self.run_install('--check').returncode, 0)
         before = snapshot(self.home)
         self.run_install()
         self.assertEqual(snapshot(self.home), before)
 
-    def test_no_agent_wt_skips_both_launchers(self):
+    def test_wsl_migration_replaces_plain_skill_and_backs_up_plain_claude_guard(self):
+        # Simulate pre-refactor WSL state: plain ~/.claude/skills/pstack-poteto-mode directory,
+        # ~/.agents/skills/pstack-poteto-mode pointing to it, and plain ~/.local/lib/claude_guard directory.
+        plain_skill = self.home / '.claude/skills/pstack-poteto-mode'
+        shutil.copytree(ROOT / 'skills/pstack-poteto-mode', plain_skill)
+        (self.home / '.agents/skills').mkdir(parents=True)
+        (self.home / '.agents/skills/pstack-poteto-mode').symlink_to(plain_skill)
+        plain_guard = self.home / '.local/lib/claude_guard'
+        plain_guard.mkdir(parents=True)
+        (plain_guard / '__init__.py').write_text('# legacy local copy\n')
+        (self.home / '.codex').mkdir(parents=True)
+
+        self.run_install('--claude-code', 'existing')
+        self.run_install('--claude-code', 'existing', '--check')
+
+        for base in (self.home / '.agents/skills', self.home / '.claude/skills'):
+            for name in skills.KEPT:
+                self.assertEqual(os.readlink(base / name), str(self.lib / 'skills' / name))
+        self.assertEqual(
+            os.readlink(self.home / '.codex/skills/manage-worktrees'),
+            str(self.lib / 'skills/manage-worktrees'),
+        )
+        for launcher in ('agent-wt', 'ci-watch', 'claude-bash-guard', 'acp-bash-guard'):
+            self.assertEqual(os.readlink(self.home / '.local/bin' / launcher), str(self.lib / 'bin' / launcher))
+        self.assertEqual(os.readlink(plain_guard), str(self.lib / 'claude_guard'))
+        guard_backups = list((self.home / '.agent-tools-backups').glob('claude_guard-*'))
+        self.assertEqual(len(guard_backups), 1)
+        self.assertEqual((guard_backups[0] / '__init__.py').read_text(), '# legacy local copy\n')
+        # Breaking the claude_guard symlink must fail --check.
+        plain_guard.unlink()
+        self.assertNotEqual(self.run_install('--claude-code', 'existing', '--check', check=False).returncode, 0)
+
+    def test_no_agent_wt_skips_agent_wt_and_ci_watch_launchers(self):
         installed = self.run_install('--no-agent-wt')
         for launcher in ('agent-wt', 'ci-watch'):
             self.assertFalse((self.home / '.local/bin' / launcher).exists())
             self.assertIn(f'{launcher} not installed (--no-agent-wt).', installed.stdout)
+        # Bash guard launchers are still installed and pass --check with --no-agent-wt.
+        for launcher in ('claude-bash-guard', 'acp-bash-guard'):
+            self.assertTrue((self.home / '.local/bin' / launcher).is_symlink())
+        self.assertEqual(self.run_install('--no-agent-wt', '--check').returncode, 0)
 
     def test_overlapping_install_dir_is_refused_before_writes(self):
         for target in (self.data, self.data / 'software', self.home / '.local/share'):
@@ -201,56 +203,31 @@ class InstallerLayoutTests(unittest.TestCase):
                 self.assertIn('overlaps data root', result.stderr)
                 self.assertEqual(snapshot(self.home), before)
 
-    def test_old_layout_migrates_repoints_consumers_and_keeps_data(self):
-        self.old_layout()
-        self.assertTrue((self.data / 'learning-workflow/bin/learning-workflow').is_file())
-        self.assertTrue((self.data / 'claude/native_hook.py').is_file())
-        self.assertIn('native_hook.py', (self.home / '.claude/settings.json').read_text())
-        # Data, unknown items and a locally modified software copy.
+    def test_data_root_software_migration_removes_released_and_archives_modified(self):
+        # Seed software copies inside the data root alongside data and unknown files.
+        self.data.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / 'README.md', self.data / 'README.md')
+        with (self.data / 'README.md').open('a') as stream:
+            stream.write('\nlocal note\n')
+        (self.data / 'scripts').mkdir(parents=True)
+        shutil.copy2(ROOT / 'scripts/install_layout.py', self.data / 'scripts/install_layout.py')
         (self.data / 'artifacts/t1').mkdir(parents=True)
         (self.data / 'artifacts/t1/out.txt').write_text('task output')
         (self.data / 'views').mkdir()
         (self.data / 'views/PRD.md').write_text('user view')
-        (self.data / 'install.sh.new').write_text('local draft')
-        with (self.data / 'README.md').open('a') as stream:
-            stream.write('\nlocal note\n')
         data_before = snapshot(self.data / 'artifacts') | snapshot(self.data / 'views')
+
         check = self.run_install('--check', check=False)
         self.assertNotEqual(check.returncode, 0)
         self.assertIn('software_in_data_root', check.stdout)
+
         self.run_install()
-        # Hooks and launchers registered by the retired learning runtime are the operator's to remove;
-        # until then their bundle stays in use and the install does not delete it.
-        self.run_install()
-        self.assertTrue((self.data / 'learning-workflow/bin/learning-workflow').is_file())
-        self.assertNotIn('native_hook.py', (self.home / '.claude/settings.json').read_text())
-        (self.home / '.codex/hooks.json').unlink()
-        (self.home / '.codex/AGENTS.md').unlink()
-        (self.home / '.local/bin/learning-workflow').unlink()
-        result = self.run_install()
-        self.assert_no_data_root_consumers()
-        for name in ('task-routing', 'academic-writing'):
-            self.assertEqual(os.readlink(self.home / '.agents/skills' / name), str(self.lib / 'skills' / name))
-            self.assertEqual(os.readlink(self.home / '.claude/skills' / name), str(self.lib / 'skills' / name))
-        self.assertEqual(os.path.realpath(self.home / '.claude/rules/agent-tools.md'), str(self.lib / 'claude/context.md'))
-        self.assertNotIn('native_hook.py', (self.home / '.claude/settings.json').read_text())
-        # Released copies removed, the modified one archived, data and unknown items untouched.
-        groups = layout.classify(self.data)
-        self.assertEqual(groups['software'], [], result.stdout[-3000:])
-        # Old-release files no longer in the shipped set are left alone as unknown, never deleted.
-        self.assertTrue({'install.sh.new', 'views'} <= set(groups['unknown']))
+        self.assertEqual(layout.classify(self.data)['software'], [])
         archived = list((self.data / 'archives').glob('legacy-install-*/README.md'))
         self.assertEqual(len(archived), 1)
         self.assertTrue(archived[0].read_text().endswith('local note\n'))
         self.assertEqual(snapshot(self.data / 'artifacts') | snapshot(self.data / 'views'), data_before)
-        self.assertTrue((self.data / 'install.sh.new').is_file())
-        # Checks pass; reinstall is a no-op.
-        self.run_python('scripts/install_claude.py', '--check')
-        self.run_python('scripts/install_skills.py', '--check')
         self.assertEqual(self.run_install('--check').returncode, 0)
-        before = snapshot(self.home)
-        self.run_install()
-        self.assertEqual(snapshot(self.home), before)
 
 
 if __name__ == '__main__':

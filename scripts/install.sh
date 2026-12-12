@@ -431,8 +431,9 @@ if [[ "$SOURCE_REAL" != "$INSTALL_REAL" ]]; then
   # that are no longer shipped, and report (never delete) unmanaged files.
   "$PYTHON_BIN" "$LAYOUT" sync --source "$SOURCE_REAL" --install-root "$INSTALL_REAL"
 fi
-# The Python installers resolve the same install root.
+# The Python installers resolve the same install root and source checkout.
 export AGENT_TOOLS_INSTALL_ROOT="$INSTALL_REAL"
+export AGENT_TOOLS_SOURCE_ROOT="$SOURCE_REAL"
 
 chmod +x "$INSTALL_REAL/scripts/install.sh"
 if [[ -d "$INSTALL_REAL/bin" ]]; then

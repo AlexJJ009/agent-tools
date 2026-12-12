@@ -75,22 +75,37 @@ def source_dir(install: Path, name: str) -> Path:
 
 def owned_roots(home: Path, install: Path) -> tuple[Path, ...]:
     """Locations whose symlink targets this installer owns and may repoint."""
-    return (
+    roots: list[Path] = [
         install,
         home / layout.LEGACY_DATA_LAYOUT,
         home / ".local/share/agent-workflow",
         home / ".agents/skills",
         home / ".claude/skills",
-    )
+    ]
+    source_env = os.environ.get("AGENT_TOOLS_SOURCE_ROOT")
+    if source_env:
+        roots.append(Path(source_env).expanduser().resolve())
+    return tuple(roots)
 
 
 def _target(link: Path) -> Path:
     return Path(os.path.abspath(link.parent / os.readlink(link)))
 
 
+def _is_agent_tools_checkout_skill(target: Path, skill_name: str) -> bool:
+    """True when `target` is `<repo>/skills/<skill_name>` inside an agent-tools checkout."""
+    if target.name != skill_name or target.parent.name != "skills":
+        return False
+    return (target.parent.parent / "scripts/install_layout.py").is_file()
+
+
 def _owned(link: Path, roots: tuple[Path, ...]) -> bool:
     target = _target(link)
-    return not target.exists() or any(target == root or target.is_relative_to(root) for root in roots)
+    return (
+        not target.exists()
+        or any(target == root or target.is_relative_to(root) for root in roots)
+        or _is_agent_tools_checkout_skill(target, link.name)
+    )
 
 
 def _tree_bytes(root: Path) -> dict[str, bytes] | None:

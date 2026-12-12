@@ -10,7 +10,7 @@ Config (`config["timeout"]`):
   sleep_limit        - a foreground `sleep` at or above this is refused
   ssh_deadlines      - mapping of SSH wrapper command prefixes to implicit default deadline seconds
                        (e.g. `{"phai-ssh": 100, "areal-ssh": 100, "dj-ssh": 100}`); each matches
-                       `<name>(?:-[a-z0-9]+)?\b` with optional `--deadline N` (0 disables implicit limit
+                       `<name>(?:-[a-z0-9]+)*\b` with optional `--deadline N` (0 disables implicit limit
                        while explicit `--deadline N` is still checked)
   phai_ssh_deadline  - shorthand for `ssh_deadlines={"phai-ssh": N}` (default 100 when neither is set)
 """
@@ -42,9 +42,9 @@ _OUTER_CACHE = {}
 def _wrapper_patterns(name):
     if name not in _WRAPPER_CACHE:
         escaped = re.escape(name)
-        prefix = r"(?<![\w.-])" + escaped + r"(?:-[a-z0-9]+)?\b(?![\w.-])"
-        explicit = re.compile(prefix + r"[^'\"|;&\n]*?\s+--deadline(?:\s+|=)(\d+(?:\.\d+)?)([smhd]?)\b")
-        bare = re.compile(prefix + r"(?![^'\"|;&\n]*\s+--deadline(?:\s+|=)\d)")
+        prefix = r"(?<![\w.-])" + escaped + r"(?:-[a-z0-9]+)*\b(?![\w.-])"
+        explicit = re.compile(prefix + r"[^|;&\n]*?\s+--deadline(?:\s+|=)(\d+(?:\.\d+)?)([smhd]?)\b")
+        bare = re.compile(prefix + r"(?![^|;&\n]*\s+--deadline(?:\s+|=)\d)")
         _WRAPPER_CACHE[name] = (explicit, bare)
     return _WRAPPER_CACHE[name]
 
@@ -54,7 +54,7 @@ def _outer_limit_pattern(names):
     if key not in _OUTER_CACHE:
         parts = [r"timeout\s+\d"]
         for name in key:
-            parts.append(re.escape(name) + r"(?:-[a-z0-9]+)?\b(?![\w.-])")
+            parts.append(re.escape(name) + r"(?:-[a-z0-9]+)*\b(?![\w.-])")
         _OUTER_CACHE[key] = re.compile(r"\s*(?:" + "|".join(parts) + r")")
     return _OUTER_CACHE[key]
 
@@ -81,17 +81,19 @@ def _options(config):
 def foreground_need(command, config):
     """Longest run the command allows itself: inner `timeout`s, ssh wrapper deadlines, `for` retry loops."""
     _, _, ssh_deadlines = _options(config)
-    command = without_data_strings(executable_text(command))
-    limits = TIMEOUT.findall(command)
+    exec_cmd = executable_text(command)
+    scanned = without_data_strings(exec_cmd, keep_ssh=True)
+    outer = without_data_strings(exec_cmd, keep_ssh=False)
+    limits = TIMEOUT.findall(scanned)
     for name, default_secs in ssh_deadlines.items():
         explicit_re, bare_re = _wrapper_patterns(name)
-        limits += explicit_re.findall(command)
-        if default_secs and bare_re.search(command):
+        limits += explicit_re.findall(outer)
+        if default_secs and bare_re.search(outer):
             limits.append((str(default_secs), ""))
     need = max((seconds(v, u) for v, u in limits), default=0)
-    if _outer_limit_pattern(ssh_deadlines).match(command):  # an outer limit bounds any loop inside
+    if _outer_limit_pattern(ssh_deadlines).match(outer):  # an outer limit bounds any loop inside
         return need
-    for items, body in _FOR_LOOP.findall(command):
+    for items, body in _FOR_LOOP.findall(scanned):
         count = re.search(r"\$\(seq\s+(?:\d+\s+)?(\d+)\)", items)
         count = int(count.group(1)) if count else len(items.split())
         inner = TIMEOUT.findall(body)

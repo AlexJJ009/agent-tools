@@ -10,42 +10,6 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-function Get-PythonCommand {
-  $python = Get-Command python -ErrorAction SilentlyContinue
-  if ($python) {
-    return $python.Source
-  }
-
-  $py = Get-Command py -ErrorAction SilentlyContinue
-  if ($py) {
-    return $py.Source
-  }
-
-  throw "Python was not found on PATH. Install Python or run from a shell where python is available."
-}
-
-function Invoke-AgentToolsPython {
-  param(
-    [Parameter(Mandatory = $true)][string]$Script,
-    [Parameter(ValueFromRemainingArguments = $true)][string[]]$ScriptArgs
-  )
-
-  if (-not (Test-Path -LiteralPath $Script)) {
-    throw "missing Python helper: $Script"
-  }
-  $resolvedScript = (Resolve-Path -LiteralPath $Script).ProviderPath
-
-  $python = Get-PythonCommand
-  if ((Split-Path -Leaf $python) -ieq "py.exe") {
-    & $python -3 $resolvedScript @ScriptArgs
-  } else {
-    & $python $resolvedScript @ScriptArgs
-  }
-  if ($LASTEXITCODE -ne 0) {
-    throw "Python helper failed ($LASTEXITCODE): $resolvedScript"
-  }
-}
-
 function Assert-Win11ProfileBoundary {
   param(
     [Parameter(Mandatory = $true)][string]$TargetUserHome,

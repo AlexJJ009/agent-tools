@@ -2,7 +2,7 @@
 
 Date: 2026-11-13
 
-Status: Accepted
+Status: Accepted (partially superseded by [ADR 0012](0012-retire-workflow-runtime.md) on 2026-12-11: `scripts/setup/host.sh` and `scripts/bootstrap_autodl_ai_tools.sh` were retired when Agent Tools narrowed to WSL-local use)
 
 ## Context and Problem Statement
 

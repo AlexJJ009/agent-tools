@@ -53,6 +53,11 @@ class LinkSkillsTests(unittest.TestCase):
         claude_pstack = self.home / '.claude/skills/pstack-poteto-mode'
         self.write(claude_pstack / 'SKILL.md', '# pstack-poteto-mode\n')
         (self.base / 'pstack-poteto-mode').symlink_to(claude_pstack)
+        # Symlink pointing into an agent-tools git checkout (like live WSL manage-worktrees) must repoint cleanly.
+        checkout = self.home / 'projects/agent-tools'
+        self.write(checkout / 'scripts/install_layout.py', '# layout marker\n')
+        self.write(checkout / 'skills/manage-worktrees/SKILL.md', '# checkout copy\n')
+        (self.base / 'manage-worktrees').symlink_to(checkout / 'skills/manage-worktrees')
         # Dangling retired link removed.
         (self.base / 'knowledge-deposition-doc').symlink_to(self.home / 'gone-bundle/knowledge-deposition-doc')
         # Foreign symlink preserved.
@@ -72,6 +77,7 @@ class LinkSkillsTests(unittest.TestCase):
         result = skills.link_skills(self.home, self.base, self.install)
         self.assertEqual(os.readlink(self.base / 'academic-writing'), str(self.install / 'skills/academic-writing'))
         self.assertEqual(os.readlink(self.base / 'pstack-poteto-mode'), str(self.install / 'skills/pstack-poteto-mode'))
+        self.assertEqual(os.readlink(self.base / 'manage-worktrees'), str(self.install / 'skills/manage-worktrees'))
         self.assertEqual(os.readlink(self.base / 'task-routing'), str(self.install / 'skills/task-routing'))
         self.assertEqual(os.readlink(self.base / 'retrieval-practice'), str(self.install / 'skills/retrieval-practice'))
         self.assertFalse((self.base / 'knowledge-deposition-doc').is_symlink())

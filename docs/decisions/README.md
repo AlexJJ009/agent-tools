@@ -43,7 +43,7 @@ task, not from writing an ADR. Record actual decisions, not invented alternative
 - [Retire stateful workflow runtimes; keep stateless Bash guard and user-level skills](0012-retire-workflow-runtime.md)
 - [Retire evidence-anchor and the ReadPapers v1 teaching material](0013-retire-evidence-anchor-and-readpapers-v1.md)
 - [Remove one-off installer machinery and context sync](0014-remove-one-off-installer-machinery.md)
-- [Split the install from machine setup](0015-split-install-from-machine-setup.md)
+- [Split the install from machine setup](0015-split-install-from-machine-setup.md) (superseded in part by 0012)
 
 Retired runtime records (0001, 0004, 0005, 0006, 0007, 0008, 0010) remain in Git
 history rather than as a second maintained archive.

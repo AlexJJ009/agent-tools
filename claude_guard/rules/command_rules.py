@@ -7,19 +7,21 @@ guarantees every rule shares the same comment/heredoc/quoting hygiene.
 
 Each entry in `config["command_rules"]` is a dict:
   target         - optional regex matched against the outer command surface (data strings & data heredocs
-                   stripped, `keep_ssh=False`)
+                   stripped, remote command payloads blanked, SSH option values unquoted so `--on "dev"`
+                   matches `--on\\s+dev`)
   negate_target  - optional bool (default False); invert the `target` match
   scope          - "command" (default) or "remote"
                    * "command": match `pattern` against full executable command text (`keep_ssh=True`,
                      including executable heredocs, comments stripped)
                    * "remote":  match `pattern` ONLY against remote command payload(s) delivered to the
-                     matching SSH invocation — quoted remote args, unquoted remote args, and stdin
+                     matching SSH invocation — positional remote args (after local quote removal), stdin
                      heredocs fed to the SSH wrapper or a remote shell (`areal-ssh <<'EOF'`,
-                     `areal-ssh 'bash -s' <<'EOF'`)
+                     `areal-ssh 'bash -s' <<'EOF'`), here-strings, and redirected scripts
   pattern        - regex that triggers refusal when matched
   error          - blocking reason reported to the model
 """
 
+from typing import NamedTuple
 import re
 import shlex
 
@@ -42,6 +44,13 @@ _REGEX_CACHE = {}
 _SENTINEL = re.compile(r"\x00HD(\d+)\x00")
 _SHELL_C_FLAG = re.compile(r"^-[a-zA-Z]*c$")
 _MAX_EMBEDDED_DEPTH = 3
+
+
+class _Word(NamedTuple):
+    raw: str
+    text: str
+    blanked: str
+    is_sentinel: bool = False
 
 
 def _compile(pattern):
@@ -276,198 +285,234 @@ def _split_segments(text):
     return segments
 
 
-def _tokenize_segment(segment):
-    """Tokenize one command segment and produce an index-aligned surface with quoted spans blanked."""
-    tokens = []
-    surface_parts = []
-    surf_pos = 0
+def _tokenize_words(segment):
+    """Tokenize a shell segment into whitespace-delimited words with local quote removal (`text`)
+    and quote-blanked (`blanked`) forms. Contiguous fragments like `com'm'it` or `--on="dev"` stay
+    assembled as a single shell word."""
+    words = []
     i, n = 0, len(segment)
     while i < n:
-        ch = segment[i]
-        if ch in " \t":
-            surface_parts.append(ch)
-            surf_pos += 1
+        while i < n and segment[i] in " \t":
             i += 1
-            continue
-        if ch == "\x00":
+        if i >= n:
+            break
+        if segment[i] == "\x00":
             m = _SENTINEL.match(segment, i)
             if m:
-                tokens.append(("sentinel", m.group(0), m.group(0), surf_pos, surf_pos + 1))
-                surface_parts.append(" ")
-                surf_pos += 1
+                words.append(_Word(m.group(0), m.group(0), "", is_sentinel=True))
                 i = m.end()
                 continue
-        if ch in "'\"":
-            j = i + 1
-            if ch == "'":
-                while j < n and segment[j] != "'":
-                    j += 1
+        raw_parts, text_parts, blank_parts = [], [], []
+        while i < n and segment[i] not in " \t\x00":
+            ch = segment[i]
+            if ch in "'\"":
+                j = i + 1
+                if ch == "'":
+                    while j < n and segment[j] != "'":
+                        j += 1
+                else:
+                    while j < n and segment[j] != '"':
+                        j += 2 if segment[j] == "\\" else 1
+                if j < n:
+                    raw = segment[i:j + 1]
+                    inner = segment[i + 1:j]
+                    raw_parts.append(raw)
+                    text_parts.append(_unescape_double_quoted(inner) if ch == '"' else inner)
+                    blank_parts.append(ch * 2)
+                    i = j + 1
+                    continue
+                raw_parts.append(ch)
+                text_parts.append(ch)
+                blank_parts.append(ch)
+                i += 1
+            elif ch == "\\" and i + 1 < n:
+                raw_parts.append(segment[i:i + 2])
+                text_parts.append(segment[i + 1])
+                blank_parts.append(segment[i:i + 2])
+                i += 2
             else:
-                while j < n and segment[j] != '"':
-                    j += 2 if segment[j] == "\\" else 1
-            if j < n:
-                raw = segment[i:j + 1]
-                inner = segment[i + 1:j]
-                text = _unescape_double_quoted(inner) if ch == '"' else inner
-                kind = "single" if ch == "'" else "double"
-                tokens.append((kind, raw, text, surf_pos, surf_pos + 2))
-                surface_parts.append(ch * 2)
-                surf_pos += 2
-                i = j + 1
-                continue
-        # Unquoted word (stopping at whitespace, sentinel, or opening quote unless attached mid-word)
-        j = i
-        while j < n and segment[j] not in " \t\x00":
-            if segment[j] == "\\" and j + 1 < n:
-                j += 2
-            elif segment[j] in "'\"":
-                break
-            else:
-                j += 1
-        if j == i:
-            surface_parts.append(segment[i])
-            surf_pos += 1
-            i += 1
+                raw_parts.append(ch)
+                text_parts.append(ch)
+                blank_parts.append(ch)
+                i += 1
+        if raw_parts:
+            words.append(_Word("".join(raw_parts), "".join(text_parts), "".join(blank_parts)))
+    return words
+
+
+def _analyze_segment(segment):
+    """Parse one segment into command identity, option-preserving surface, and SSH remote payloads."""
+    words = _tokenize_words(segment)
+    sentinels = []
+    stdin_files = []
+    here_strings = []
+    non_redir = []  # (word_idx, _Word)
+    skip_stdin = False
+    skip_herestr = False
+    skip_other_redir = False
+
+    for idx, word in enumerate(words):
+        if word.is_sentinel:
+            sentinels.append(word.raw)
             continue
-        word = segment[i:j]
-        tokens.append(("word", word, word, surf_pos, surf_pos + len(word)))
-        surface_parts.append(word)
-        surf_pos += len(word)
-        i = j
-    return "".join(surface_parts), tokens
+        if skip_stdin:
+            stdin_files.append(word.text)
+            skip_stdin = False
+            continue
+        if skip_herestr:
+            here_strings.append(word.text)
+            skip_herestr = False
+            continue
+        if skip_other_redir:
+            skip_other_redir = False
+            continue
+        if word.raw == "<":
+            skip_stdin = True
+            continue
+        if word.raw == "<<<":
+            skip_herestr = True
+            continue
+        if word.raw.startswith("<") and len(word.raw) > 1 and not word.raw.startswith("<<"):
+            stdin_files.append(word.text[1:])
+            continue
+        if _REDIRECT.fullmatch(word.raw):
+            if word.raw[-1] in "<>":
+                skip_other_redir = True
+            continue
+        non_redir.append((idx, word))
+
+    cmd = command_word([w.text for _, w in non_redir])
+    base = cmd.rsplit("/", 1)[-1] if cmd else ""
+    is_ssh = bool(base and SSH.fullmatch(base))
+    is_bare_ssh = base == "ssh"
+
+    if not is_ssh:
+        surface = " ".join(w.blanked for w in words if not w.is_sentinel)
+        return {
+            "words": words,
+            "non_redir": non_redir,
+            "cmd": cmd,
+            "is_ssh": False,
+            "surface": surface,
+            "remote_cmd": "",
+            "sentinels": sentinels,
+            "stdin_files": stdin_files,
+            "here_strings": here_strings,
+        }
+
+    # Locate the SSH command word in `non_redir` and split its options from its remote positional args.
+    cmd_pos = 0
+    for pos, (_, word) in enumerate(non_redir):
+        if word.text == cmd:
+            cmd_pos = pos
+            break
+
+    option_indices = set()
+    remote_positional = []
+    expect_opt_val = False
+    options_done = False
+
+    for idx, word in non_redir[cmd_pos + 1:]:
+        if expect_opt_val:
+            option_indices.add(idx)
+            expect_opt_val = False
+            continue
+        if not options_done:
+            if word.raw == "--":
+                option_indices.add(idx)
+                options_done = True
+                continue
+            if word.text in SSH_VALUE_FLAGS:
+                option_indices.add(idx)
+                expect_opt_val = True
+                continue
+            if word.text.startswith("-"):
+                option_indices.add(idx)
+                continue
+        options_done = True
+        remote_positional.append((idx, word))
+
+    # Bare `ssh` takes a destination host token before the remote command.
+    if is_bare_ssh and remote_positional:
+        host_idx, _ = remote_positional[0]
+        option_indices.add(host_idx)
+        remote_positional = remote_positional[1:]
+
+    # Option tokens expose their unquoted value on `surface` (so `--on "dev"` matches `--on\s+dev`),
+    # while remote positional tokens stay blanked so remote commands cannot spoof outer options.
+    surface = " ".join(
+        word.text if idx in option_indices else word.blanked
+        for idx, word in enumerate(words)
+        if not word.is_sentinel
+    )
+    # Local shell strips one quote layer per argv token and SSH joins remote argv with spaces.
+    remote_cmd = " ".join(word.text for _, word in remote_positional)
+    return {
+        "words": words,
+        "non_redir": non_redir,
+        "cmd": cmd,
+        "is_ssh": True,
+        "surface": surface,
+        "remote_cmd": remote_cmd,
+        "sentinels": sentinels,
+        "stdin_files": stdin_files,
+        "here_strings": here_strings,
+    }
 
 
-def _shell_c_embedded(tokens):
+def _shell_c_embedded(info):
     """If this segment runs a local shell `-c '...'`, return its quoted code strings."""
-    words = [tok[1] for tok in tokens if tok[0] == "word"]
-    cmd = command_word(words)
+    cmd = info["cmd"]
     if not cmd or not SHELL.fullmatch(cmd.rsplit("/", 1)[-1]):
         return []
     embedded = []
     take_next = False
-    for kind, raw, text, _, _ in tokens:
+    for _, word in info["non_redir"]:
         if take_next:
-            if kind in ("single", "double"):
-                embedded.append(text)
+            embedded.append(word.text)
             take_next = False
-        elif kind == "word" and _SHELL_C_FLAG.match(raw):
+        elif _SHELL_C_FLAG.match(word.text):
             take_next = True
     return embedded
 
 
-def _extract_segment_remote_payloads(segment, target_re, ssh_heredocs, *, negate=False):
+def _outer_surface(command, _depth=0):
+    """Outer command surface with data heredocs dropped, SSH option values unquoted, and remote
+    command payloads blanked."""
+    ssh_heredocs = {}
+    prepared = _prepare_for_remote(command, ssh_heredocs)
+    surfaces = []
+    for segment in _split_segments(prepared):
+        info = _analyze_segment(segment)
+        surfaces.append(info["surface"])
+        if _depth < _MAX_EMBEDDED_DEPTH:
+            for inner in _shell_c_embedded(info):
+                nested = _outer_surface(inner, _depth=_depth + 1)
+                if nested:
+                    surfaces.append(nested)
+    return "\n".join(surfaces)
+
+
+def _extract_segment_remote_payloads(info, target_re, ssh_heredocs, *, negate=False):
     """Return remote payload strings delivered to a matching SSH segment, or `[]` if not matched."""
-    surface, tokens = _tokenize_segment(segment)
+    if not info["is_ssh"]:
+        return []
+    surface = info["surface"]
     if negate:
         if target_re.search(surface):
             return []
-        match = SSH.search(surface)
-        if not match:
-            return []
-    else:
-        match = target_re.search(surface)
-        if not match:
-            return []
+    elif not target_re.search(surface):
+        return []
 
-    words = [tok[1] for tok in tokens if tok[0] == "word"]
-    cmd = command_word(words)
-    is_bare_ssh = bool(cmd and cmd.rsplit("/", 1)[-1] == "ssh")
-
-    # Start parsing SSH options/args right after the command word (fallback: match.end()).
-    start_idx = 0
-    if cmd:
-        for idx, tok in enumerate(tokens):
-            if tok[0] == "word" and tok[1] == cmd:
-                start_idx = idx + 1
-                break
-    else:
-        for idx, tok in enumerate(tokens):
-            if tok[3] >= match.end():
-                start_idx = idx
-                break
-
-    payloads = []
-    stdin_files = []
-    here_strings = []
-    positional = []
-    skip_redir = False
-    take_here_string = False
-    skip_opt_val = False
-    options_done = False
-
-    # Collect heredoc sentinels and stdin redirections anywhere in the segment (bash allows them before cmd).
-    for idx, (kind, raw, text, _, _) in enumerate(tokens):
-        if kind == "sentinel":
-            if raw in ssh_heredocs:
-                payloads.append(ssh_heredocs[raw])
-            continue
-        if idx < start_idx:
-            if skip_redir:
-                stdin_files.append(text)
-                skip_redir = False
-            elif take_here_string:
-                here_strings.append(text)
-                take_here_string = False
-            elif kind == "word" and raw == "<":
-                skip_redir = True
-            elif kind == "word" and raw == "<<<":
-                take_here_string = True
-            elif kind == "word" and raw.startswith("<") and len(raw) > 1 and not raw.startswith("<<"):
-                stdin_files.append(raw[1:])
-            continue
-        if skip_redir:
-            stdin_files.append(text)
-            skip_redir = False
-            continue
-        if take_here_string:
-            here_strings.append(text)
-            take_here_string = False
-            continue
-        if kind == "word" and raw == "<":
-            skip_redir = True
-            continue
-        if kind == "word" and raw == "<<<":
-            take_here_string = True
-            continue
-        if kind == "word" and raw.startswith("<") and len(raw) > 1 and not raw.startswith("<<"):
-            stdin_files.append(raw[1:])
-            continue
-        if kind == "word" and _REDIRECT.fullmatch(raw):
-            if raw[-1] in "<>":
-                skip_opt_val = True
-            continue
-        if skip_opt_val:
-            skip_opt_val = False
-            continue
-        if not options_done and kind == "word":
-            if raw == "--":
-                options_done = True
-                continue
-            if raw in SSH_VALUE_FLAGS:
-                skip_opt_val = True
-                continue
-            if raw.startswith("-") and not positional:
-                continue
-        options_done = True
-        positional.append((kind, raw, text))
-
-    # Bare `ssh` takes a destination host token before the remote command.
-    if is_bare_ssh and positional and positional[0][0] == "word":
-        positional = positional[1:]
-
-    remote_cmd_text = ""
-    if positional:
-        if positional[0][0] in ("single", "double"):
-            remote_cmd_text = " ".join(tok[2] for tok in positional if tok[0] in ("single", "double"))
-        else:
-            remote_cmd_text = " ".join(tok[1] for tok in positional)
-        if remote_cmd_text:
-            payloads.append(remote_cmd_text)
+    payloads = [ssh_heredocs[s] for s in info["sentinels"] if s in ssh_heredocs]
+    remote_cmd = info["remote_cmd"]
+    if remote_cmd:
+        payloads.append(remote_cmd)
 
     # Local script or here-string fed to `ssh` or `ssh 'bash -s'`.
-    if not remote_cmd_text or SHELL.search(remote_cmd_text):
-        payloads.extend(here_strings)
-        for path in stdin_files:
+    if not remote_cmd or SHELL.search(remote_cmd):
+        payloads.extend(info["here_strings"])
+        for path in info["stdin_files"]:
             try:
                 with open(path, encoding="utf-8", errors="replace") as handle:
                     payloads.append(handle.read(1_000_000))
@@ -483,10 +528,10 @@ def remote_payloads(command, target_re, *, negate=False, _depth=0):
     prepared = _prepare_for_remote(command, ssh_heredocs)
     payloads = []
     for segment in _split_segments(prepared):
-        payloads.extend(_extract_segment_remote_payloads(segment, target_re, ssh_heredocs, negate=negate))
+        info = _analyze_segment(segment)
+        payloads.extend(_extract_segment_remote_payloads(info, target_re, ssh_heredocs, negate=negate))
         if _depth < _MAX_EMBEDDED_DEPTH:
-            _, tokens = _tokenize_segment(segment)
-            for inner in _shell_c_embedded(tokens):
+            for inner in _shell_c_embedded(info):
                 payloads.extend(remote_payloads(inner, target_re, negate=negate, _depth=_depth + 1))
     return payloads
 
@@ -498,7 +543,7 @@ def check(command, config):
         return []
     exec_cmd = executable_text(command)
     full = strip_comments(without_data_strings(exec_cmd, keep_ssh=True))
-    outer = strip_comments(without_data_strings(exec_cmd, keep_ssh=False))
+    outer = None
     found = []
     for rule in rules:
         scope = rule.get("scope", "command")
@@ -513,6 +558,8 @@ def check(command, config):
         error = rule.get("error") or DEFAULT_ERROR
         if scope == "command":
             if target is not None:
+                if outer is None:
+                    outer = _outer_surface(command)
                 matched = bool(_compile(target).search(outer))
                 if negate:
                     matched = not matched

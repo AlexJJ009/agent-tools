@@ -11,6 +11,7 @@ or live `~/.local/bin` installs):
     `{"decision": "deny"}` on stdout (exit 2 silently allows under ACP).
 """
 
+import inspect
 import json
 import os
 from pathlib import Path
@@ -222,8 +223,11 @@ class ParameterizedSshDeadlines(unittest.TestCase):
         for command in (
             "phai-ssh --deadline 400 'ls'",
             "phai-ssh-cpu --deadline 400 'ls'",
+            "phai-ssh-gpu-2 --deadline 400 'uptime'",
+            'phai-ssh -o "ConnectTimeout=5" --deadline 400 \'uptime\'',
             "areal-ssh --deadline 400 'ls'",
             "areal-ssh --on dev --deadline 400 'ls'",
+            'areal-ssh --on "dev" --deadline 400 \'uptime\'',
             "areal-ssh --deadline=400 'ls'",
             "dj-ssh --deadline 400 'ls'",
             "dj-ssh-gpu --deadline 400 'ls'",
@@ -240,6 +244,9 @@ class ParameterizedSshDeadlines(unittest.TestCase):
     def test_outer_wrapper_bounds_inner_for_loop(self):
         cmd = "areal-ssh 'for i in 1 2 3 4 5; do timeout 80 echo $i; done'"
         self.assertEqual(reasons(cmd, config=self.MULTI), [])
+        cmd_multi = "phai-ssh-gpu-2 'for i in 1 2 3 4 5; do timeout 80 echo $i; done'"
+        self.assertEqual(reasons(cmd_multi, config=self.MULTI), [])
+        self.assertEqual(timeout_rule.foreground_need('areal-ssh --on "dev" --deadline 50 \'ls\'', self.MULTI), 50)
 
     def test_deadline_flag_inside_quoted_remote_arg_or_echo_is_ignored(self):
         self.assertEqual(reasons("areal-ssh 'echo --deadline 400'", config=self.MULTI), [])
@@ -296,6 +303,9 @@ class DeclarativeCommandRules(unittest.TestCase):
     def test_remote_scope_blocks_quoted_heredoc_and_remote_shell_bypasses(self):
         for command in (
             "areal-ssh 'git commit -m x'",
+            "areal-ssh 'cd /w &&' git commit -m x",
+            "areal-ssh git 'commit' -m 'x'",
+            "areal-ssh git com'm'it -m x",
             "areal-ssh --on dev \"cd /w && git commit -m 'fix'\"",
             'areal-ssh --on dev "cd /w && git commit -m \\"fix\\""',
             "areal-ssh --on gpu 'git -C /w push origin main'",
@@ -326,15 +336,45 @@ class DeclarativeCommandRules(unittest.TestCase):
             "areal-ssh 'cat > /tmp/notes.md' <<'EOF'\ngit push origin main\nEOF",
             "areal-ssh 'python3 -' <<'EOF'\nprint('git commit')\nEOF",
             "areal-ssh \"cat > /tmp/notes.md <<'EOF'\ngit push origin main\nEOF\"",
+            "areal-ssh 'echo \"git commit\"'",
             "areal-ssh 'echo \"git commit -m x\"'",
             "areal-ssh <<'EOF'\n# git commit -m x\ngit status\nEOF",
             "cat > doc.md <<'EOF'\nareal-ssh 'git commit -m x'\nEOF",
             "echo \"areal-ssh 'git commit -m x'\"",
+            "echo areal-ssh 'git push'",
+            "grep areal-ssh 'git commit' README.md",
             "phai-ssh 'git commit -m x'",
             "areal-ssh 'git commit -m x'  # guard:allow user asked",
         ):
             with self.subTest(command=command.splitlines()[0]):
                 self.assertEqual(reasons(command, config=AREAL_CONFIG), [], f"unexpected block for: {command}")
+
+    def test_quoted_ssh_option_values_match_target_without_leaking_remote_payload(self):
+        # Quoted `--on "dev"` must match dev-target rules in both command and remote scope.
+        self.assertIn(
+            "heavy build or test on dev machine blocked",
+            reasons('areal-ssh --on "dev" \'pytest\'', config=AREAL_CONFIG),
+        )
+        self.assertIn(
+            "heavy build or test on dev machine blocked",
+            reasons("areal-ssh --on 'dev' 'pytest'", config=AREAL_CONFIG),
+        )
+        # Quoted `--on "gpu"` must stay allowed, and remote payload mentioning `--on dev` must not spoof target.
+        self.assertEqual(reasons('areal-ssh --on "gpu" \'pytest\'', config=AREAL_CONFIG), [])
+        self.assertEqual(reasons("areal-ssh 'echo --on dev && pytest'", config=AREAL_CONFIG), [])
+        # Also verify scope="remote" with target requiring `--on dev` or `--on=dev`.
+        remote_dev_cfg = {
+            "test_runner": {"block": []},
+            "command_rules": [{
+                "target": r"(?<![\w./-])areal-ssh\b[^'\"|;&]*--on(?:=|\s+)dev\b",
+                "scope": "remote",
+                "pattern": r"\bpytest\b",
+                "error": "dev remote pytest blocked",
+            }],
+        }
+        self.assertEqual(reasons('areal-ssh --on "dev" \'pytest\'', config=remote_dev_cfg), ["dev remote pytest blocked"])
+        self.assertEqual(reasons('areal-ssh --on="dev" \'pytest\'', config=remote_dev_cfg), ["dev remote pytest blocked"])
+        self.assertEqual(reasons("areal-ssh 'echo --on dev && pytest'", config=remote_dev_cfg), [])
 
     def test_command_rules_apply_in_background_and_reject_invalid_scope(self):
         self.assertIn(
@@ -646,36 +686,28 @@ class ClaudeCodeWire(unittest.TestCase):
         self.assertEqual(run_claude(str(imported), "pytest tests/", guard=[sys.executable, wrapper_path])[0], 2)
         self.assertEqual(run_claude(str(imported), "echo ok", guard=[sys.executable, wrapper_path])[0], 0)
 
-        # 3. Legacy wrapper with custom `problems(tool_input)` AND `run_hook(CONFIG, extra_problems=...)`.
+        # 3. Legacy wrapper with custom module-level `problems(tool_input)` (used by both global launchers).
         legacy, _ = make_project(
             self.root,
             name="legacy-proj",
             body=(
                 "import sys\n"
                 f"sys.path.insert(0, {str(ROOT)!r})\n"
-                "from claude_guard import protocol, run_hook\n"
+                "from claude_guard import protocol\n"
                 'CONFIG = {"project_match": "/legacy-proj"}\n'
-                "def extra(tool_input):\n"
-                '    return ["legacy custom block"] if "forbidden" in (tool_input.get("command") or "") else []\n'
                 "def problems(tool_input):\n"
-                "    return extra(tool_input) + protocol.problems(tool_input, CONFIG)\n"
-                'if __name__ == "__main__":\n'
-                "    raise SystemExit(run_hook(CONFIG, extra_problems=extra))\n"
+                '    cmd = tool_input.get("command") or ""\n'
+                '    extra = ["legacy custom block"] if "forbidden" in cmd and protocol.ALLOW_MARKER not in cmd else []\n'
+                "    return extra + protocol.problems(tool_input, CONFIG)\n"
             ),
             worktree=False,
         )
         code, _, err = run_claude(str(legacy), "forbidden")
         self.assertEqual(code, 2)
         self.assertIn("legacy custom block", err)
-        legacy_path = str(legacy / ".claude/hooks/bash_guard.py")
-        code, _, err = run_claude(str(legacy), "forbidden", guard=[sys.executable, legacy_path])
-        self.assertEqual(code, 2)
-        self.assertIn("legacy custom block", err)
-        # Escape hatch still applies when using extra_problems via run_hook.
-        self.assertEqual(
-            run_claude(str(legacy), "forbidden  # guard:allow ok", guard=[sys.executable, legacy_path])[0],
-            0,
-        )
+        self.assertEqual(run_claude(str(legacy), "forbidden  # guard:allow ok")[0], 0)
+        # run_hook takes only `config` (no `extra_problems` trap that global launchers would skip).
+        self.assertEqual(list(inspect.signature(protocol.run_hook).parameters), ["config"])
 
 
 def run_acp(cwd, command, *, tool="run_command", args=None):

@@ -109,11 +109,12 @@ def _refuse(reasons):
     return 2
 
 
-def run_hook(config, extra_problems=None):
+def run_hook(config):
     """Entry point for a project's `.claude/hooks/bash_guard.py`. Returns the hook's exit code.
 
     Projects with declarative `CONFIG` only need `if __name__ == "__main__": raise SystemExit(run_hook(CONFIG))`.
-    Legacy wrappers with custom checks may pass `extra_problems(tool_input) -> list[str]`.
+    Projects needing custom Python checks beyond `CONFIG` should define module-level `problems(tool_input)`
+    so both `claude-bash-guard` and `acp-bash-guard` execute them.
     """
     event = read_event()
     if event is None:
@@ -124,8 +125,6 @@ def run_hook(config, extra_problems=None):
         return 0
     tool_input = event.get("tool_input") or {}
     found = problems(tool_input, config)
-    if callable(extra_problems) and ALLOW_MARKER not in (tool_input.get("command") or ""):
-        found = list(extra_problems(tool_input)) + found
     if not found:
         return raise_timeout(tool_input, config)
     return _refuse(found)

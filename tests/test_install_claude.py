@@ -105,6 +105,20 @@ class ClaudeInstallTests(unittest.TestCase):
         self.assertEqual((backups[0] / 'SKILL.md').read_text(), 'user copy')
         self.assertEqual(list((self.home / '.agent-tools-backups').glob('pstack-poteto-mode-*')), [])
 
+    def test_checkout_skill_symlink_is_repointed_to_install_root(self):
+        # Live WSL has ~/.claude/skills/manage-worktrees -> ~/projects/agent-tools/skills/manage-worktrees.
+        checkout = self.base / 'checkout-agent-tools'
+        self.write(checkout / 'scripts/install_layout.py', '# layout marker\n')
+        self.write(checkout / 'skills/manage-worktrees/SKILL.md', '# checkout copy\n')
+        (self.home / '.claude/skills').mkdir(parents=True, exist_ok=True)
+        (self.home / '.claude/skills/manage-worktrees').symlink_to(checkout / 'skills/manage-worktrees')
+        self.install()
+        self.assertEqual(
+            os.readlink(self.home / '.claude/skills/manage-worktrees'),
+            str(self.lib / 'skills/manage-worktrees'),
+        )
+        self.assertEqual(adapter.check(self.home, self.core)['status'], 'checked')
+
     def test_foreign_skill_symlink_is_preserved_and_reported(self):
         foreign = self.home / 'custom/task-routing'
         self.write(foreign / 'SKILL.md', 'custom')

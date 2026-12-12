@@ -4,17 +4,14 @@ Use the guides below for implemented behavior. Repository code and its current
 usage/interface documentation describe the system; task PRDs, checklists and
 private reports describe bounded development work and are not deployment proof.
 
-- [Project evaluation skills](PROJECT_EVAL_SKILLS.md): project-local build-eval and hillclimb using Codex subscription execution.
-- [Learning and writing skills](LEARNING_WORKFLOW.md): the plain skills that remain, their ownership and installation.
+- [Installation](INSTALLATION.md): WSL-local installer, launchers, `claude_guard` link, 20 shipped skills and machine setup helpers.
+- [Claude Code adapter](CLAUDE_CODE_ADAPTER.md): context view, skill links and settings on WSL.
+- [Learning and writing skills](LEARNING_WORKFLOW.md): the six plain learning/writing skills, their ownership and installation.
 - [Architecture decisions](decisions/README.md): adopted choices and their reasons.
-- [Installation](INSTALLATION.md): general installers, target guards and machine defaults.
-- [CLI server bootstrap](CLI_SERVER_BOOTSTRAP.md): server setup.
-- [Claude Code adapter](CLAUDE_CODE_ADAPTER.md): context view and skill links on Linux/WSL (no hooks).
-- [Repository overview](../README.md): other maintained tools and platform guides.
+- [Repository overview](../README.md): component inventory and setup entry points.
 
 ## Platform and operation guides
 
-- [AutoDL bootstrap](AUTODL_AI_TOOLS_BOOTSTRAP.md): container/server tools and proxy inputs.
 - [Codex defaults](CODEX_AUTOREVIEW_DEFAULT.md): approval posture, streams and configuration.
 - [WSL2 proxy](CODEX_WSL2_PROXY.md): host-specific Windows proxy access.
 - [Remote control](CODEX_REMOTE_CONTROL.md): standalone CLI and app-server setup.
@@ -44,8 +41,3 @@ README files. Keep release/deployment claims tied to actual verification;
 source implementation and historical acceptance do not establish installation
 on another host. This division does not create a new document pack or ADR for every
 documentation edit.
-
-Private development material belongs in ignored `docs/_local/`,
-created only when needed: `tasks/<task-id>/`, `reports/<task-id>/`, or `scratch/<task-id>/`.
-Existing task identifiers and agreements remain valid. A handoff records the
-recovery point and links these guides; it does not maintain a second user manual.

@@ -45,16 +45,13 @@ draft, revision and argument review without teaching state.
 
 ## Installation
 
-`scripts/install.sh` copies the skills to `~/.local/lib/agent-tools/skills/<name>`
-and `scripts/install_skills.py` links them into `~/.agents/skills/<name>`, where
-Codex discovers them (`--no-learning-skills` skips this). With
-`--claude-code existing|latest`, the [Claude adapter](CLAUDE_CODE_ADAPTER.md)
-links the same directories into `~/.claude/skills/<name>`.
+`scripts/install.sh` copies all 20 shipped skills (including these six learning
+and writing skills) to `~/.local/lib/agent-tools/skills/<name>` and
+`scripts/install_skills.py` links them into `~/.agents/skills/<name>` (and
+`~/.claude/skills/<name>` when `~/.claude` exists or `--claude-code` is used;
+`--no-learning-skills` skips skill linking).
 
-The linker replaces discovery links left by earlier releases (the learning bundle
-or the old data-root locations) and removes links to retired skills that point into
-agent-tools locations. It preserves any other entry in those directories, including
-real directories, and reports them. Hooks, `~/.codex/AGENTS.md` instruction blocks, launchers, the bundle directory in
-the install root and the route state written by the earlier learning runtime are not
-touched by the installer; remove them by hand (paths in
-[ADR 0012](decisions/0012-retire-workflow-runtime.md)).
+The linker repoints discovery links owned by Agent Tools, removes owned links to
+retired skills, replaces byte-identical plain skill directories with symlinks,
+backs up locally modified plain directories to `~/.agent-tools-backups/`, and
+preserves foreign symlinks.

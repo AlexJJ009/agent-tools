@@ -140,31 +140,14 @@ start the daemon yet.
 ## Start In The Current Directory
 
 If Remote Control reopens Codex in an older workspace, start a fresh session
-with an explicit cwd:
+with an explicit working directory:
 
 ```bash
 cd /path/to/project
-codex-here
+codex -C "$PWD"
 ```
 
-The launcher installed by `agent-tools/scripts/setup/codex.sh` lives at:
-
-```bash
-~/.local/bin/codex-here
-```
-
-The installer keeps `~/.local/bin` on PATH by writing a managed block to
-`~/.profile` and existing shell rc files such as `~/.bashrc` or `~/.zshrc`.
-Open a new shell after installation if the current shell had already started
-before the block was written.
-
-It forwards to:
-
-```bash
-codex -C "$PWD" "$@"
-```
-
-Keep this as a separate command instead of aliasing `codex`, because management
+Pass `-C "$PWD"` directly instead of aliasing `codex`, because management
 subcommands such as `codex remote-control start` and
 `codex app-server daemon restart` should stay unmodified.
 

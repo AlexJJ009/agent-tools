@@ -47,7 +47,6 @@ symlink layout, backup behavior, and options.
 | Managed worktrees | `bin/agent-wt`, `skills/manage-worktrees/` | [Worktrees](docs/GIT_WORKTREE_AND_AGENT_WT_GUIDE.md) |
 | CI watcher | `bin/ci-watch` | [ci-watch](docs/CI_WATCH.md) |
 | Claude Code adapter | `adapters/claude/`, `scripts/install_claude.py`, `scripts/install_skills.py` | [Claude adapter](docs/CLAUDE_CODE_ADAPTER.md) |
-| Workspace launcher | `bin/codex-here` | [Remote control](docs/CODEX_REMOTE_CONTROL.md) |
 
 `~/.local/lib/agent-tools` symlinks directly to the repository checkout without
 copying files or creating a separate data directory. Reinstallation backs up

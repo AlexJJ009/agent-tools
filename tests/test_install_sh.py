@@ -318,29 +318,46 @@ class InstallScriptTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(snapshot(self.home), before)
 
-    def test_codex_here_setup_works_with_and_without_install_root(self):
+    def test_codex_setup_skips_config_and_rejects_removed_no_here_flag(self):
         codex_script = self.checkout / 'scripts/setup/codex.sh'
-        cmd = [
-            'bash',
-            str(codex_script),
-            '--no-config',
-            '--no-project-hooks',
-            '--no-remote-control',
-            '--proxy-wrapper',
-            'never',
-        ]
-        # Before install.sh: falls back to $SOURCE_DIR/bin/codex-here.
-        first = subprocess.run(cmd, env=self.env, text=True, capture_output=True, timeout=60)
-        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
-        codex_here = self.home / '.local/bin/codex-here'
-        self.assertTrue(codex_here.is_file())
-        self.assertTrue(os.access(codex_here, os.X_OK))
 
-        # After install.sh: resolves from ~/.local/lib/agent-tools/bin/codex-here.
-        self.run_install()
-        second = subprocess.run(cmd, env=self.env, text=True, capture_output=True, timeout=60)
-        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
-        self.assertTrue(codex_here.is_file())
+        help_result = subprocess.run(
+            ['bash', str(codex_script), '--help'],
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual(help_result.returncode, 0, help_result.stdout + help_result.stderr)
+        self.assertNotIn('--no-here', help_result.stdout)
+
+        rejected = subprocess.run(
+            ['bash', str(codex_script), '--no-here'],
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual(rejected.returncode, 2, rejected.stdout + rejected.stderr)
+        self.assertIn('unknown argument: --no-here', rejected.stderr)
+
+        run_result = subprocess.run(
+            [
+                'bash',
+                str(codex_script),
+                '--no-config',
+                '--no-project-hooks',
+                '--no-remote-control',
+                '--proxy-wrapper',
+                'never',
+            ],
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual(run_result.returncode, 0, run_result.stdout + run_result.stderr)
+        self.assertFalse(os.path.lexists(self.home / '.local/bin/codex-here'))
         self.assertEqual(self.checkout_status(), '')
 
 

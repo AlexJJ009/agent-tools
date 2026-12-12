@@ -80,7 +80,7 @@ explicitly when configuring Codex or cc-switch on WSL:
 | Script | Does | Skip with |
 |---|---|---|
 | `scripts/setup/cc-switch.sh` | updates `cc-switch-cli`, normalizes Codex provider templates, applies the current Codex provider to `config.toml` | `--no-update`, `--no-templates`, `--no-sync` |
-| `scripts/setup/codex.sh` | patches Codex `config.toml` defaults and features, scans project configs under `--root`, installs the WSL2 proxy wrapper and `codex-here`, starts remote control | `--no-config`, `--no-project-hooks`, `--no-here`, `--no-remote-control`, `--proxy-wrapper never` |
+| `scripts/setup/codex.sh` | patches Codex `config.toml` defaults and features, scans project configs under `--root`, installs the WSL2 proxy wrapper, starts remote control | `--no-config`, `--no-project-hooks`, `--no-remote-control`, `--proxy-wrapper never` |
 
 When using cc-switch, run `cc-switch.sh` before `codex.sh` so the managed Codex
 defaults land on top of the synced provider template:

@@ -41,7 +41,7 @@ begin = "# BEGIN agent-tools local bin"
 end = "# END agent-tools local bin"
 block = "\n".join([
     begin,
-    "# Ensure agent-tools launchers such as codex-here are discoverable.",
+    "# Ensure agent-tools launchers in ~/.local/bin are discoverable.",
     'if [ -d "$HOME/.local/bin" ]; then',
     '  case ":$PATH:" in',
     '    *":$HOME/.local/bin:"*) ;;',

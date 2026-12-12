@@ -2,10 +2,12 @@
 
 Use `docs/README.md` for current system docs and decisions.
 
-- `agent-tools` is a **WSL-local** toolkit (plus the native Win11 helper
-  `scripts/install-win11.ps1`). Do not reintroduce remote server bootstraps,
-  portable tarballs (`pack.sh`), cross-server fleet/target guards, or host
-  `fail2ban` scripts.
+- `agent-tools` is a **WSL-local** toolkit plus the native Win11 helper
+  `scripts/install-win11.ps1`. Keep installation scoped to the local user
+  profile: `~/.local/lib/agent-tools` symlinks directly to the git checkout,
+  launchers and `~/.local/lib/claude_guard` link through it, and
+  `adapters/claude/install.py` writes `~/.claude/rules/agent-tools.md` directly
+  without mutating the checkout.
 
 - Automatic Codex and Claude Code memory is disabled by the user's decision.
   Do not enable it during installation or provider switching. Maintain project
@@ -13,20 +15,17 @@ Use `docs/README.md` for current system docs and decisions.
   than generating a separate memory library.
 
 - Machine proxy configuration belongs to `win11-v2rayn` and
-  `server-proxy-config` (ADR 0011). Do not reintroduce the retired Win11 relay,
-  reverse SSH dependency or BWG/OVH selector stack into Agent Tools. The WSL2
-  Codex proxy wrapper remains maintained here.
+  `server-proxy-config` (ADR 0011). This repository maintains only the WSL2
+  Codex proxy wrapper.
 
-- Stateful workflow, work-report, and learning runtimes remain retired
-  (ADR 0012). Keep no task database or stateful session hooks. The stateless
-  PreToolUse Bash guard (`claude_guard/`, `bin/claude-bash-guard`,
-  `bin/acp-bash-guard`) is maintained here; project rules live declaratively in
-  each project's `.claude/hooks/bash_guard.py`, not inside global launchers.
+- Keep Agent Tools hooks stateless (ADR 0012). The PreToolUse Bash guard
+  (`claude_guard/`, `bin/claude-bash-guard`, `bin/acp-bash-guard`) holds no
+  global project list or database; project rules live declaratively in each
+  project's `.claude/hooks/bash_guard.py`.
 
 - All 20 shipped skills (13 `pstack-*`, `manage-worktrees`, and 6 learning and
-  writing skills) are linked from `~/.local/lib/agent-tools/skills/` by
-  `scripts/install_skills.py`. Do not add per-skill copy/SHA-baseline
-  installers.
+  writing skills) are symlinked from `~/.local/lib/agent-tools/skills/` by
+  `scripts/install_skills.py`.
 
 - The Codex proxy wrapper is a WSL2-only workaround for this machine topology:
   WSL2 Codex reaches the Windows v2rayN HTTP proxy while the default TUN/fake-IP

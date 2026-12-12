@@ -53,19 +53,23 @@ class ClaudeInstallTests(unittest.TestCase):
         self.assertEqual(self.install()['status'], 'updated')
         for name in skills.KEPT:
             self.assertEqual(os.readlink(self.home / '.claude/skills' / name), str(self.lib / 'skills' / name))
-        self.assertEqual(os.readlink(self.home / adapter.RULE), str(self.lib / 'claude/context.md'))
+        rule = self.home / adapter.RULE
+        self.assertTrue(rule.is_file())
+        self.assertFalse(rule.is_symlink())
+        self.assertFalse((self.lib / 'claude').exists())
         self.assertEqual(os.readlink(self.home / '.claude/CLAUDE.md'), str(self.core_source.resolve()))
-        context = (self.lib / 'claude/context.md').read_text()
+        context = rule.read_text()
         self.assertIn(str(self.lib / 'shared/writing/reader-facing-contract.md'), context)
         before = self.snapshot()
         self.assertEqual(self.install()['status'], 'checked')
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(adapter.check(self.home, self.core)['skills'], len(skills.KEPT))
+        self.assertEqual(adapter.check(self.home)['skills'], len(skills.KEPT))
         self.assertEqual(adapter.remove(self.home)['status'], 'removed')
         for name in skills.KEPT:
             self.assertFalse((self.home / '.claude/skills' / name).is_symlink())
-        self.assertFalse((self.lib / 'claude/context.md').exists())
-        self.assertFalse((self.home / adapter.RULE).is_symlink())
+        self.assertFalse(rule.exists())
+        self.assertFalse(rule.is_symlink())
         for path in self.lib.glob('skills/*/SKILL.md'):
             self.assertTrue(path.is_file())
 
@@ -108,7 +112,7 @@ class ClaudeInstallTests(unittest.TestCase):
     def test_checkout_skill_symlink_is_repointed_to_install_root(self):
         # Live WSL has ~/.claude/skills/manage-worktrees -> ~/projects/agent-tools/skills/manage-worktrees.
         checkout = self.base / 'checkout-agent-tools'
-        self.write(checkout / 'scripts/install_layout.py', '# layout marker\n')
+        self.write(checkout / 'scripts/install_skills.py', '# installer marker\n')
         self.write(checkout / 'skills/manage-worktrees/SKILL.md', '# checkout copy\n')
         (self.home / '.claude/skills').mkdir(parents=True, exist_ok=True)
         (self.home / '.claude/skills/manage-worktrees').symlink_to(checkout / 'skills/manage-worktrees')
@@ -136,7 +140,7 @@ class ClaudeInstallTests(unittest.TestCase):
         global_view.symlink_to(existing)
         before_core, before_user = self.core_source.read_bytes(), existing.read_bytes()
         self.install()
-        self.assertIn(f'@{self.core_source.resolve()}\n', (self.lib / 'claude/context.md').read_text())
+        self.assertIn(f'@{self.core_source.resolve()}\n', (self.home / adapter.RULE).read_text())
         self.assertEqual(os.readlink(global_view), str(existing))
         self.assertEqual((existing.read_bytes(), self.core_source.read_bytes()), (before_user, before_core))
         adapter.remove(self.home)
@@ -146,7 +150,102 @@ class ClaudeInstallTests(unittest.TestCase):
         (self.home / '.claude').mkdir(exist_ok=True)
         (self.home / '.claude/CLAUDE.md').symlink_to(self.core_source)
         self.install()
-        self.assertNotIn('@', (self.lib / 'claude/context.md').read_text())
+        self.assertNotIn('@', (self.home / adapter.RULE).read_text())
+
+    def test_legacy_rule_symlink_upgrades_to_regular_file_and_cleans_non_git_target(self):
+        legacy_target = self.lib / 'claude/context.md'
+        self.write(legacy_target, '# Agent Tools — Claude Code adapter\n\nold\n')
+        skills.link_skills(self.home, self.home / '.claude/skills', self.lib)
+        rule = self.home / adapter.RULE
+        rule.parent.mkdir(parents=True, exist_ok=True)
+        rule.symlink_to(legacy_target)
+        # Check fails while legacy symlink is still present.
+        with self.assertRaisesRegex(ValueError, 'not a regular file'):
+            adapter.check(self.home, self.core)
+        self.assertEqual(self.install()['status'], 'updated')
+        self.assertTrue(rule.is_file())
+        self.assertFalse(rule.is_symlink())
+        self.assertFalse(legacy_target.exists())
+        self.assertFalse(legacy_target.parent.exists())
+        self.assertEqual(adapter.check(self.home, self.core)['status'], 'checked')
+
+    def test_remove_deletes_legacy_rule_symlink_and_non_git_target(self):
+        legacy_target = self.lib / 'claude/context.md'
+        self.write(legacy_target, '# Agent Tools — Claude Code adapter\n\nold\n')
+        rule = self.home / adapter.RULE
+        rule.parent.mkdir(parents=True, exist_ok=True)
+        rule.symlink_to(legacy_target)
+        adapter.remove(self.home)
+        self.assertFalse(rule.is_symlink())
+        self.assertFalse(legacy_target.exists())
+
+    def test_check_fails_when_rule_content_drifts_or_header_is_missing(self):
+        self.install()
+        rule = self.home / adapter.RULE
+        rule.write_text('# Agent Tools — Claude Code adapter\n\ntampered\n')
+        with self.assertRaisesRegex(ValueError, 'managed Claude rule file changed'):
+            adapter.check(self.home, self.core)
+        # Header-only check (core=None) still passes while header matches, then fails without header.
+        self.assertEqual(adapter.check(self.home)['status'], 'checked')
+        rule.write_text('# Wrong header\n')
+        with self.assertRaisesRegex(ValueError, 'managed Claude rule header missing'):
+            adapter.check(self.home)
+
+    def test_legacy_rule_symlink_inside_git_checkout_does_not_delete_checkout_file(self):
+        checkout = self.base / 'git-checkout'
+        (checkout / '.git').mkdir(parents=True)
+        legacy_target = checkout / 'claude/context.md'
+        self.write(legacy_target, '# keep inside git checkout\n')
+        rule = self.home / adapter.RULE
+        rule.parent.mkdir(parents=True, exist_ok=True)
+        rule.symlink_to(legacy_target)
+        self.install()
+        self.assertTrue(rule.is_file())
+        self.assertFalse(rule.is_symlink())
+        self.assertEqual(legacy_target.read_text(), '# keep inside git checkout\n')
+
+    def test_unmanaged_rule_file_symlink_and_directory_are_preserved_before_writes(self):
+        rule = self.home / adapter.RULE
+        foreign_file = self.base / 'foreign-rule.md'
+        self.write(foreign_file, '# Agent Tools — Claude Code adapter\n\nforeign target\n')
+
+        cases = [
+            ('regular_file', lambda: self.write(rule, '# User custom rule\n')),
+            ('foreign_symlink', lambda: (rule.parent.mkdir(parents=True, exist_ok=True), rule.symlink_to(foreign_file))),
+            ('directory', lambda: (rule / 'nested.md').parent.mkdir(parents=True, exist_ok=True)),
+        ]
+        for label, seed in cases:
+            with self.subTest(case=label):
+                if rule.is_symlink() or rule.is_file():
+                    rule.unlink()
+                elif rule.is_dir():
+                    rule.rmdir()
+                seed()
+                before = self.snapshot()
+                with self.assertRaisesRegex(ValueError, 'unmanaged Claude file/directory preserved'):
+                    self.install()
+                self.assertEqual(self.snapshot(), before)
+                adapter.remove(self.home)
+                self.assertTrue(rule.exists() or rule.is_symlink())
+
+    def test_install_root_symlink_keeps_logical_contract_path_and_does_not_dirty_checkout(self):
+        checkout = self.base / 'agent-tools-repo'
+        (checkout / '.git').mkdir(parents=True)
+        for name in skills.KEPT:
+            self.write(checkout / 'skills' / name / 'SKILL.md', f'# {name}\n')
+        self.write(checkout / 'shared/writing/reader-facing-contract.md', '# Contract fixture\n')
+        symlink_lib = self.home / '.local/lib/agent-tools-link'
+        symlink_lib.parent.mkdir(parents=True, exist_ok=True)
+        symlink_lib.symlink_to(checkout)
+        with patch.dict(os.environ, {'AGENT_TOOLS_INSTALL_ROOT': str(symlink_lib)}):
+            before_checkout = {str(p.relative_to(checkout)) for p in checkout.rglob('*')}
+            self.assertEqual(self.install()['status'], 'updated')
+            after_checkout = {str(p.relative_to(checkout)) for p in checkout.rglob('*')}
+            self.assertEqual(after_checkout, before_checkout)
+            rule_text = (self.home / adapter.RULE).read_text()
+            self.assertIn(str(symlink_lib / 'shared/writing/reader-facing-contract.md'), rule_text)
+            self.assertNotIn(str(checkout), rule_text)
+            self.assertEqual(adapter.check(self.home, self.core)['status'], 'checked')
 
     def assert_refused_without_writes(self, message, break_input):
         break_input()

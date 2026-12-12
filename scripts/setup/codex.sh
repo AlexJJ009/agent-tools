@@ -714,10 +714,14 @@ EOF
 }
 
 install_codex_here() {
-  local source target timestamp backup
+  local install_root source target timestamp backup
 
-  select_python_bin
-  source="$("$PYTHON_BIN" "$SOURCE_DIR/scripts/install_layout.py" roots --source "$SOURCE_DIR")/bin/codex-here"
+  install_root="${AGENT_TOOLS_INSTALL_ROOT:-$HOME/.local/lib/agent-tools}"
+  if [[ -f "$install_root/bin/codex-here" ]]; then
+    source="$install_root/bin/codex-here"
+  else
+    source="$SOURCE_DIR/bin/codex-here"
+  fi
   if [[ ! -f "$source" ]]; then
     echo "codex-here not installed: missing source script at $source" >&2
     return 1

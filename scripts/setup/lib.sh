@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Shared helpers for scripts/install.sh and scripts/setup/*.sh. Source it; do not run it.
+# Shared helpers for scripts/install.sh and scripts/setup/cc-switch.sh. Source it; do not run it.
 
 SOURCE_DIR="${SOURCE_DIR:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)}"
 PYTHON_BIN="${PYTHON_BIN:-}"
 
-# Read by more than one script: Codex provider and context defaults (codex.sh,
-# cc-switch.sh) and the proxy candidates the Codex wrapper and the cc-switch
-# update both probe.
+# Codex provider and context defaults plus proxy candidates probed by
+# cc-switch.sh.
 CODEX_MODEL_PROVIDER_ID="${CODEX_MODEL_PROVIDER_ID:-custom}"
 CODEX_SERVICE_TIER="${CODEX_SERVICE_TIER:-priority}"
 CODEX_MODEL_CONTEXT_WINDOW="${CODEX_MODEL_CONTEXT_WINDOW:-500000}"

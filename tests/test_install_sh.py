@@ -1,11 +1,13 @@
-"""End-to-end scripts/install.sh and setup/codex.sh tests in isolated temporary HOME profiles."""
+"""End-to-end scripts/install.sh and setup/cc-switch.sh tests in isolated temporary HOME profiles."""
 import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -318,46 +320,134 @@ class InstallScriptTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(snapshot(self.home), before)
 
-    def test_codex_setup_skips_config_and_rejects_removed_no_here_flag(self):
-        codex_script = self.checkout / 'scripts/setup/codex.sh'
+    def test_cc_switch_setup_help_and_noop_flags(self):
+        cc_switch_script = self.checkout / 'scripts/setup/cc-switch.sh'
 
         help_result = subprocess.run(
-            ['bash', str(codex_script), '--help'],
+            ['bash', str(cc_switch_script), '--help'],
             env=self.env,
             text=True,
             capture_output=True,
             timeout=60,
         )
         self.assertEqual(help_result.returncode, 0, help_result.stdout + help_result.stderr)
-        self.assertNotIn('--no-here', help_result.stdout)
+        for flag in ('--no-update', '--no-templates', '--no-sync'):
+            self.assertIn(flag, help_result.stdout)
 
-        rejected = subprocess.run(
-            ['bash', str(codex_script), '--no-here'],
-            env=self.env,
-            text=True,
-            capture_output=True,
-            timeout=60,
-        )
-        self.assertEqual(rejected.returncode, 2, rejected.stdout + rejected.stderr)
-        self.assertIn('unknown argument: --no-here', rejected.stderr)
-
+        before = snapshot(self.home)
         run_result = subprocess.run(
-            [
-                'bash',
-                str(codex_script),
-                '--no-config',
-                '--no-project-hooks',
-                '--no-remote-control',
-                '--proxy-wrapper',
-                'never',
-            ],
+            ['bash', str(cc_switch_script), '--no-update', '--no-templates', '--no-sync'],
             env=self.env,
             text=True,
             capture_output=True,
             timeout=60,
         )
         self.assertEqual(run_result.returncode, 0, run_result.stdout + run_result.stderr)
-        self.assertFalse(os.path.lexists(self.home / '.local/bin/codex-here'))
+        self.assertIn('cc-switch update skipped (--no-update).', run_result.stdout)
+        self.assertEqual(snapshot(self.home), before)
+        self.assertEqual(self.checkout_status(), '')
+
+    def test_cc_switch_setup_normalizes_codex_provider_templates_in_sqlite(self):
+        cc_switch_script = self.checkout / 'scripts/setup/cc-switch.sh'
+        db_path = self.home / '.cc-switch/cc-switch.db'
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+
+        codex_template = '\n'.join([
+            'model = "gpt-5.4"',
+            'service_tier = "auto"',
+            '',
+            '[model_providers.custom]',
+            'base_url = "https://example.invalid/codex"',
+            'env_key = "OPENAI_API_KEY"',
+            'requires_openai_auth = false',
+            'supports_websockets = false',
+            '',
+            '[model_providers.secondary]',
+            'base_url = "https://secondary.invalid/codex"',
+            '',
+        ])
+        claude_payload = json.dumps({'config': 'untouched'})
+
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute(
+                'CREATE TABLE providers ('
+                'id TEXT PRIMARY KEY, '
+                'app_type TEXT NOT NULL, '
+                'settings_config TEXT NOT NULL, '
+                'updated_at INTEGER NOT NULL'
+                ')'
+            )
+            conn.execute(
+                'INSERT INTO providers (id, app_type, settings_config, updated_at) VALUES (?, ?, ?, ?)',
+                ('p-custom', 'codex', json.dumps({'config': codex_template}), 1),
+            )
+            conn.execute(
+                'INSERT INTO providers (id, app_type, settings_config, updated_at) VALUES (?, ?, ?, ?)',
+                ('p-claude', 'claude', claude_payload, 1),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        run_result = subprocess.run(
+            ['bash', str(cc_switch_script), '--no-update', '--no-sync'],
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual(run_result.returncode, 0, run_result.stdout + run_result.stderr)
+        self.assertIn('Normalized cc-switch Codex provider auth in 1 templates.', run_result.stdout)
+
+        conn = sqlite3.connect(db_path)
+        try:
+            codex_row = conn.execute(
+                "SELECT settings_config, updated_at FROM providers WHERE app_type='codex' AND id='p-custom'"
+            ).fetchone()
+            claude_row = conn.execute(
+                "SELECT settings_config, updated_at FROM providers WHERE app_type='claude' AND id='p-claude'"
+            ).fetchone()
+        finally:
+            conn.close()
+
+        self.assertIsNotNone(codex_row)
+        normalized_config = json.loads(codex_row[0])['config']
+        parsed = tomllib.loads(normalized_config)
+        self.assertEqual(parsed['model'], 'gpt-5.4')
+        self.assertEqual(parsed['service_tier'], 'priority')
+        self.assertEqual(parsed['model_context_window'], 500000)
+        self.assertEqual(parsed['model_auto_compact_token_limit'], 430000)
+        self.assertEqual(parsed['model_auto_compact_token_limit_scope'], 'total')
+        self.assertEqual(parsed['model_providers']['custom']['base_url'], 'https://example.invalid/codex')
+        self.assertIs(parsed['model_providers']['custom']['supports_websockets'], True)
+        self.assertIs(parsed['model_providers']['custom']['requires_openai_auth'], True)
+        self.assertNotIn('env_key', parsed['model_providers']['custom'])
+        self.assertEqual(parsed['model_providers']['secondary']['base_url'], 'https://secondary.invalid/codex')
+        self.assertIs(parsed['model_providers']['secondary']['supports_websockets'], True)
+        self.assertNotIn('requires_openai_auth', parsed['model_providers']['secondary'])
+        self.assertGreater(codex_row[1], 1)
+
+        self.assertEqual(claude_row, (claude_payload, 1))
+
+        # Re-running normalization is idempotent.
+        rerun = subprocess.run(
+            ['bash', str(cc_switch_script), '--no-update', '--no-sync'],
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual(rerun.returncode, 0, rerun.stdout + rerun.stderr)
+        self.assertNotIn('Normalized cc-switch Codex provider auth', rerun.stdout)
+        conn = sqlite3.connect(db_path)
+        try:
+            codex_row_after = conn.execute(
+                "SELECT settings_config, updated_at FROM providers WHERE app_type='codex' AND id='p-custom'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(codex_row_after, codex_row)
         self.assertEqual(self.checkout_status(), '')
 
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Codex machine setup: config.toml defaults and features, provider auth, project
-# hook features, proxy wrapper, codex-here and remote control. When cc-switch is
-# in use, run setup/cc-switch.sh first so its provider sync lands before the
-# defaults are applied.
+# hook features, proxy wrapper and remote control. When cc-switch is in use, run
+# setup/cc-switch.sh first so its provider sync lands before the defaults are
+# applied.
 set -euo pipefail
 
 SETUP_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,7 +12,6 @@ source "$SETUP_DIR/lib.sh"
 MAX_DEPTH="3"
 INSTALL_CODEX_CONFIG=1
 INSTALL_CODEX_PROJECT_HOOKS=1
-INSTALL_CODEX_HERE=1
 INSTALL_CODEX_PROXY_WRAPPER="${INSTALL_CODEX_PROXY_WRAPPER:-auto}"
 INSTALL_CODEX_REMOTE_CONTROL="${INSTALL_CODEX_REMOTE_CONTROL:-1}"
 CODEX_STREAM_IDLE_TIMEOUT_MS="${CODEX_STREAM_IDLE_TIMEOUT_MS:-1800000}"
@@ -713,42 +712,6 @@ EOF
   echo "Codex proxy wrapper: $target -> $real_bin via $proxy_url"
 }
 
-install_codex_here() {
-  local install_root source target timestamp backup
-
-  install_root="${AGENT_TOOLS_INSTALL_ROOT:-$HOME/.local/lib/agent-tools}"
-  if [[ -f "$install_root/bin/codex-here" ]]; then
-    source="$install_root/bin/codex-here"
-  else
-    source="$SOURCE_DIR/bin/codex-here"
-  fi
-  if [[ ! -f "$source" ]]; then
-    echo "codex-here not installed: missing source script at $source" >&2
-    return 1
-  fi
-
-  target="${CODEX_HERE_PATH:-$HOME/.local/bin/codex-here}"
-  mkdir -p "$(dirname "$target")"
-
-  timestamp="$(date +%Y%m%d-%H%M%S)"
-  if [[ -e "$target" || -L "$target" ]]; then
-    if grep -q "BEGIN agent-tools codex-here" "$target" 2>/dev/null; then
-      rm -f "$target"
-    else
-      if [[ -L "$target" ]]; then
-        backup="${target}.symlink-${timestamp}"
-      else
-        backup="${target}.backup-${timestamp}"
-      fi
-      mv "$target" "$backup"
-      echo "Backed up existing codex-here launcher: $backup"
-    fi
-  fi
-
-  install -m 0755 "$source" "$target"
-  echo "codex-here launcher: $target -> codex -C \"\$PWD\""
-}
-
 start_codex_remote_control() {
   if [[ "$INSTALL_CODEX_REMOTE_CONTROL" -eq 0 ]]; then
     echo "Codex remote control not started (--no-remote-control)."
@@ -789,7 +752,6 @@ Options:
   --proxy-url URL       Use this proxy, e.g. http://127.0.0.1:7897.
   --proxy-ports LIST    Space-separated proxy ports to probe.
                         Default: "7897 7890 7891 10809 10808 8080".
-  --no-here             Do not install ~/.local/bin/codex-here.
   --no-remote-control   Do not run "codex remote-control start".
   -h, --help            Show this help.
 EOF
@@ -804,7 +766,6 @@ while [[ $# -gt 0 ]]; do
     --proxy-wrapper) INSTALL_CODEX_PROXY_WRAPPER="${2:?--proxy-wrapper needs a value}"; shift 2 ;;
     --proxy-url) CODEX_PROXY_URL="${2:?--proxy-url needs a value}"; shift 2 ;;
     --proxy-ports) CODEX_PROXY_PORTS="${2:?--proxy-ports needs a value}"; shift 2 ;;
-    --no-here) INSTALL_CODEX_HERE=0; shift ;;
     --no-remote-control) INSTALL_CODEX_REMOTE_CONTROL=0; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -815,11 +776,6 @@ if [[ ${#SCAN_ROOTS[@]} -eq 0 ]]; then
   SCAN_ROOTS+=("$(pwd)")
 fi
 
-if [[ "$INSTALL_CODEX_HERE" -eq 1 ]]; then
-  install_codex_here
-else
-  echo "codex-here not installed (--no-here)."
-fi
 if [[ "$INSTALL_CODEX_CONFIG" -eq 1 ]]; then
   configure_codex_defaults
   normalize_codex_provider_auth
@@ -848,6 +804,3 @@ else
 fi
 echo "Codex proxy wrapper mode: $INSTALL_CODEX_PROXY_WRAPPER"
 echo "Codex proxy port candidates: $CODEX_PROXY_PORTS"
-if [[ "$INSTALL_CODEX_HERE" -eq 1 ]]; then
-  echo "codex-here: ${CODEX_HERE_PATH:-$HOME/.local/bin/codex-here}"
-fi

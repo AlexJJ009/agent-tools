@@ -3,7 +3,6 @@
 
 SOURCE_DIR="${SOURCE_DIR:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)}"
 PYTHON_BIN="${PYTHON_BIN:-}"
-CODEX_TARGET_GUARD_STATUS=""
 
 # Read by more than one script: Codex provider and context defaults (codex.sh,
 # cc-switch.sh) and the proxy candidates the Codex wrapper and the cc-switch
@@ -26,8 +25,7 @@ select_python_bin() {
   fi
 
   # Prefer 3.11+; 3.10 still works for the installer helpers.
-  # uv-managed interpreters count when the system one is older;
-  # glob them read-only, since running uv may write its cache before the guard.
+  # Glob uv-managed interpreters read-only so selecting Python writes no cache.
   local minor uv_dir="${UV_PYTHON_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/uv/python}"
   local -a uv_pythons=()
   shopt -s nullglob
@@ -58,36 +56,6 @@ PY
 
   PYTHON_BIN="python"
   echo "WARNING: no Python executable found on PATH before selecting fallback: $PYTHON_BIN." >&2
-}
-
-run_codex_target_guard() {
-  local phase="$1"
-  local script="${INSTALL_REAL:-$SOURCE_DIR}/scripts/codex_target_guard.py"
-  local codex_home="${CODEX_HOME:-$HOME/.codex}"
-  local cc_switch_db="${CC_SWITCH_DB_PATH:-$HOME/.cc-switch/cc-switch.db}"
-  local -a args=(
-    --platform auto
-    --codex-home "$codex_home"
-    --cc-switch-db "$cc_switch_db"
-    --expected-user "$(id -un)"
-    --path-only
-    --skip-cc-switch-read-check
-    --allow-missing-cc-switch
-  )
-
-  if [[ "$phase" == "before" ]]; then
-    args+=(--allow-missing-config --allow-missing-cc-switch)
-  fi
-  if [[ ! -f "$script" && -f "$SOURCE_DIR/scripts/codex_target_guard.py" ]]; then
-    script="$SOURCE_DIR/scripts/codex_target_guard.py"
-  fi
-  if [[ ! -f "$script" ]]; then
-    echo "missing Codex target guard: $script" >&2
-    return 1
-  fi
-  select_python_bin
-  "$PYTHON_BIN" "$script" "${args[@]}"
-  CODEX_TARGET_GUARD_STATUS="${phase}: PASS (${codex_home})"
 }
 
 normalize_codex_provider_auth() {

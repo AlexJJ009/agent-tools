@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs Agent Tools. Machine setup (Codex, cc-switch, host) lives in scripts/setup/.
+# Installs Agent Tools for WSL/Linux. Machine setup (Codex, cc-switch) lives in scripts/setup/.
 set -euo pipefail
 
 SOURCE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,7 +15,7 @@ AGENT_WT_STATUS=""
 CI_WATCH_STATUS=""
 LOCAL_BIN_PATH_STATUS=""
 
-# select_python_bin, run_codex_target_guard
+# select_python_bin
 source "$SOURCE_DIR/scripts/setup/lib.sh"
 
 configure_local_bin_path() {
@@ -127,7 +127,6 @@ install_agent_wt() {
   local launcher_source="$INSTALL_REAL/bin/agent-wt"
   local skill_source="$INSTALL_REAL/skills/manage-worktrees"
   local launcher_target="${AGENT_WT_PATH:-$HOME/.local/bin/agent-wt}"
-  local codex_skill_target="${CODEX_HOME:-$HOME/.codex}/skills/manage-worktrees"
 
   if [[ ! -x "$launcher_source" ]]; then
     AGENT_WT_STATUS="failed: missing executable $launcher_source"
@@ -140,12 +139,8 @@ install_agent_wt() {
     return 1
   fi
 
-  select_python_bin
-  "$PYTHON_BIN" "$skill_source/scripts/install_skill.py" --repo-root "$INSTALL_REAL" \
-    --home "$HOME" --codex-home "${CODEX_HOME:-$HOME/.codex}" --platform unix \
-    --known-source "$SOURCE_DIR/skills/manage-worktrees"
   backup_and_link "$launcher_source" "$launcher_target"
-  AGENT_WT_STATUS="$launcher_target; Codex=$codex_skill_target"
+  AGENT_WT_STATUS="$launcher_target"
 }
 
 install_ci_watch() {
@@ -243,25 +238,22 @@ Usage:
   install.sh [options]
 
 Installs Agent Tools: the install root, launchers on PATH, skills, agent-wt,
-ci-watch and the optional Claude Code adapter. It does not configure Codex,
-cc-switch or the host; run scripts/setup/{codex,cc-switch,host}.sh for that.
+ci-watch and the optional Claude Code adapter. It does not configure Codex or
+cc-switch; run scripts/setup/{codex,cc-switch}.sh for that.
 
 Options:
   --install-dir PATH       Install the software copy to PATH. Default:
                            $AGENT_TOOLS_INSTALL_ROOT or ~/.local/lib/agent-tools.
                            Refused when PATH and the data root overlap.
-  --no-agent-wt            Do not install the agent-wt or ci-watch launchers,
-                           or the current-scope Codex manage-worktrees Skill.
-  --no-learning-skills     Do not link the learning/writing skills into ~/.agents/skills.
+  --no-agent-wt            Do not install the agent-wt or ci-watch launchers.
+  --no-learning-skills     Do not link skills into ~/.agents/skills.
   --no-agent-core          Do not auto-verify or run ~/agent-core/scripts/install.sh.
   --claude-code MODE       never|existing|latest. Default: never. Opt in to
-                           the Claude adapter (skill links, context view, no
-                           hooks); latest also installs/updates the native CLI.
+                           the Claude adapter (skill links, context view);
+                           latest also installs/updates the native CLI.
   --no-claude-code         Skip the optional Claude adapter (existing state kept).
-  --no-registry            Compatibility no-op; registry installation was removed.
-  --registry-init-db       Rejected; registry installation was removed.
   --check                  Install nothing. Byte-compare the install root and
-                           managed skill copies against the source tree, flag
+                           managed links against the source tree, flag
                            software left in the data root; exit 1 on any drift.
   -h, --help               Show this help.
 EOF
@@ -289,14 +281,6 @@ while [[ $# -gt 0 ]]; do
       CLAUDE_CODE_MODE=never
       shift
       ;;
-    --no-registry)
-      :
-      shift
-      ;;
-    --registry-init-db)
-      echo "Experiment Registry installation was removed; --registry-init-db is unsupported." >&2
-      exit 2
-      ;;
     --no-agent-core)
       INSTALL_AGENT_CORE_ENTRIES=0
       shift
@@ -321,7 +305,6 @@ case "$CLAUDE_CODE_MODE" in
   never|existing|latest) ;;
   *) echo "invalid --claude-code mode: $CLAUDE_CODE_MODE" >&2; exit 2 ;;
 esac
-run_codex_target_guard before
 
 # Software and application data stay in separate, non-overlapping roots.
 select_python_bin
@@ -393,12 +376,7 @@ fi
 select_python_bin
 if [[ "$INSTALL_LEARNING_SKILLS" -eq 1 ]]; then
   "$PYTHON_BIN" "$INSTALL_REAL/scripts/install_skills.py" \
-    || echo "WARNING: learning/writing skills were not linked into ~/.agents/skills." >&2
-fi
-# A Claude adapter from an earlier release registered hooks; migrate it even without --claude-code.
-if [[ "$(uname -s)" == Linux && "$CLAUDE_CODE_MODE" == never && -f "$HOME/.local/state/agent-tools/claude/install.json" ]]; then
-  "$PYTHON_BIN" "$INSTALL_REAL/scripts/install_claude.py" --agent-core-home "$AGENT_CORE_DIR" \
-    || echo "WARNING: Claude adapter not migrated; retired hook entries may remain in ~/.claude/settings.json." >&2
+    || echo "WARNING: skills were not linked." >&2
 fi
 
 # All consumers now point at the install root; remove software left in the data

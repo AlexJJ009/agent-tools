@@ -1,9 +1,10 @@
-"""Claude discovery links and context view for the plain Agent Tools skills.
+"""Claude discovery links and context view for Agent Tools skills.
 
-The adapter registers no hooks. It links the kept skills from the install root into
-~/.claude/skills, writes the generated context view that ~/.claude/CLAUDE.md can
-import, disables automatic memory, and removes hook entries written by earlier
-releases. Shared sources stay authoritative; everything here is a view.
+This adapter links shipped skills from the install root into ~/.claude/skills,
+writes the generated context view that ~/.claude/CLAUDE.md can import, and
+disables automatic memory. It does not register hooks in ~/.claude/settings.json
+(the stateless PreToolUse `claude-bash-guard` launcher is installed separately
+into ~/.local/bin). Shared sources stay authoritative; everything here is a view.
 """
 from __future__ import annotations
 
@@ -12,7 +13,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -25,8 +25,6 @@ from scripts import install_layout as layout  # noqa: E402
 from scripts import install_skills as skills  # noqa: E402
 
 RULE = ".claude/rules/agent-tools.md"
-OLD_STATE = ".local/state/agent-tools/claude/install.json"  # manifest written by releases that registered hooks
-LEGACY_VIEWS = layout.LEGACY_DATA_LAYOUT + "/claude"  # earlier releases wrote views into the data root
 
 
 def view_root(home: Path) -> Path:
@@ -69,48 +67,6 @@ def read_settings(home: Path) -> dict:
     if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
         raise ValueError("settings must be a JSON object with an object-valued hooks entry")
     return data
-
-
-def _retired_hook(handler: object) -> bool:
-    """A command written by the retired hook adapter: `<python> <...>/claude/native_hook.py -- ...`."""
-    if not isinstance(handler, dict) or handler.get("type") != "command" or not isinstance(handler.get("command"), str):
-        return False
-    try:
-        tokens = shlex.split(handler["command"])
-    except ValueError:
-        return False
-    script = Path(tokens[1]) if len(tokens) > 1 else None
-    return script is not None and script.name == "native_hook.py" and script.parent.name == "claude"
-
-
-def strip_retired_hooks(settings: dict) -> dict:
-    """Copy of settings without retired agent-tools hook handlers; foreign hooks stay, even in mixed groups."""
-    hooks = settings.get("hooks")
-    if not hooks:
-        return settings
-    kept_hooks = {}
-    for event, groups in hooks.items():
-        if not isinstance(groups, list):
-            kept_hooks[event] = groups
-            continue
-        kept = []
-        for group in groups:
-            handlers = group.get("hooks") if isinstance(group, dict) else None
-            if isinstance(handlers, list):
-                remaining = [handler for handler in handlers if not _retired_hook(handler)]
-                if len(remaining) != len(handlers):
-                    if remaining:
-                        kept.append(dict(group, hooks=remaining))
-                    continue
-            kept.append(group)
-        if kept or not groups:  # an event emptied by the removal goes; a preexisting empty list stays
-            kept_hooks[event] = kept
-    if kept_hooks == hooks:
-        return settings
-    result = {key: value for key, value in settings.items() if key != "hooks"}
-    if kept_hooks:
-        result["hooks"] = kept_hooks
-    return result
 
 
 def context(home: Path, core_source: Path | None = None) -> str:
@@ -183,8 +139,6 @@ def check(home: Path, core: Path | None = None) -> dict:
     elif generated.is_symlink() or not generated.is_file():
         raise ValueError("managed Claude context missing")
     settings = read_settings(home)
-    if strip_retired_hooks(settings) != settings:
-        raise ValueError("retired agent-tools hook entries remain in settings.json; rerun installation")
     if settings.get("autoMemoryEnabled") is not False:
         raise ValueError("autoMemoryEnabled is not false")
     return {"status": "checked", "skills": len(skills.KEPT), "settings": str(home / ".claude/settings.json")}
@@ -201,14 +155,10 @@ def install(home: Path, core: Path) -> dict:
     context(home, core_source)  # fails before any write when the contract is absent
     settings_path = home / ".claude/settings.json"
     settings = read_settings(home)
-    merged = dict(strip_retired_hooks(settings))
+    merged = dict(settings)
     merged["autoMemoryEnabled"] = False
     changes = []
     if merged != settings:
-        if settings_path.exists() and merged.get("hooks") != settings.get("hooks"):
-            # Hook removal edits user settings, which may hold credentials: private backup, never printed.
-            atomic_write(settings_path.with_name("settings.json.agent-tools-backup"),
-                         settings_path.read_bytes(), 0o600)
         atomic_write(settings_path, (json.dumps(merged, indent=2) + "\n").encode())
         changes.append("settings")
     result = skills.link_skills(home, home / ".claude/skills", install_root)
@@ -230,14 +180,6 @@ def install(home: Path, core: Path) -> dict:
             rule.unlink()  # view moved by an earlier layout; repoint it
     if link(rule, generated, home):
         changes.append("rule")
-    # Views and manifest written by releases that registered hooks.
-    for stale in (layout.install_root(home) / "claude/native_hook.py", home / LEGACY_VIEWS / "native_hook.py"):
-        if stale.is_file() and not stale.is_symlink():
-            stale.unlink()
-            changes.append("native_hook")
-    # Nothing writes this view manifest any more; it would keep listing native_hook.py.
-    (layout.install_root(home) / "claude" / layout.MANIFEST).unlink(missing_ok=True)
-    (home / OLD_STATE).unlink(missing_ok=True)
     return {**check(home, core), "status": "updated" if changes or result["linked"] or result["removed"] else "checked",
             "changes": changes, "preserved": result["preserved"]}
 
@@ -267,7 +209,6 @@ def main(argv=None) -> int:
         parser.error("check/remove cannot install the CLI")
     home = Path.home().resolve()
     try:
-        skills.run_target_guard(home)
         if args.check:
             result = check(home, args.agent_core_home.resolve())
         elif args.remove:

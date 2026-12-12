@@ -1,1 +1,0 @@
-../../../hillclimb/SKILL.md

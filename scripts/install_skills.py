@@ -13,7 +13,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,16 +26,6 @@ KEPT = ("academic-writing", "teaching-reconstruction", "retrieval-practice",
 # Skills removed by ADR 0012 and 0013; only discovery symlinks that point at agent-tools locations are removed.
 RETIRED = ("intent-to-contract", "acceptance-gate", "infra-verification", "reviewer-brief", "cleaner",
            "work-report", "knowledge-deposition-doc", "codex-win11-patch-safety", "evidence-anchor")
-
-
-def run_target_guard(home: Path) -> None:
-    guard = [sys.executable, str(ROOT / "scripts/codex_target_guard.py"), "--platform", "auto",
-             "--codex-home", str(home / ".codex"), "--cc-switch-db", str(home / ".cc-switch/cc-switch.db"),
-             "--path-only", "--allow-missing-config", "--allow-missing-cc-switch",
-             "--skip-cc-switch-read-check", "--json"]
-    result = subprocess.run(guard, capture_output=True, text=True)
-    if result.returncode:
-        raise RuntimeError("target guard rejected installation: " + result.stdout + result.stderr)
 
 
 def source_dir(install: Path, name: str) -> Path:
@@ -126,7 +115,6 @@ def main(argv=None) -> int:
             drift = check_links(home, base, install)
             print(json.dumps({"status": "drift" if drift else "pass", "skills_dir": str(base), "drift": drift}))
             return 1 if drift else 0
-        run_target_guard(home)
         result = link_skills(home, base, install)
         result["removed"] += prune_retired(home, home / ".codex/skills", install)
         print(json.dumps({"status": "installed", "skills_dir": str(base), **result}))

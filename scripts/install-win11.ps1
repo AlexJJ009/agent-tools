@@ -46,9 +46,8 @@ function Invoke-AgentToolsPython {
   }
 }
 
-function Assert-CodexTargetGuard {
+function Assert-Win11ProfileBoundary {
   param(
-    [Parameter(Mandatory = $true)][string]$RepoRoot,
     [Parameter(Mandatory = $true)][string]$TargetUserHome,
     [Parameter(Mandatory = $true)][string]$TargetCodexHome,
     [Parameter(Mandatory = $true)][string]$TargetCcSwitchDb
@@ -61,17 +60,6 @@ function Assert-CodexTargetGuard {
       -not $normalizedUserHome.Equals($ccSwitchProfile, [StringComparison]::OrdinalIgnoreCase)) {
     throw "UserHome, CodexHome, and CcSwitchDb must belong to the same native Win11 profile"
   }
-
-  $script = Join-Path $RepoRoot "scripts\codex_target_guard.py"
-  Invoke-AgentToolsPython $script `
-    --platform win11 `
-    --codex-home $TargetCodexHome `
-    --cc-switch-db $TargetCcSwitchDb `
-    --expected-user $env:USERNAME `
-    --path-only `
-    --allow-missing-config `
-    --allow-missing-cc-switch `
-    --skip-cc-switch-read-check
 }
 
 function Copy-Managed {
@@ -131,8 +119,7 @@ function Install-AgentWt {
   if (-not (Test-Path -LiteralPath $sourceLauncher)) {
     throw "agent-wt launcher missing: $sourceLauncher"
   }
-  Invoke-AgentToolsPython (Join-Path $sourceSkill "scripts\install_skill.py") `
-    --repo-root $RepoRoot --home $TargetHome --codex-home $TargetCodexHome --platform win11
+  Copy-Managed $sourceSkill $targetSkill
   Copy-Managed $sourceLauncher $targetLauncher
   Write-Host "agent-wt installed: launcher=$targetLauncher; Codex Skill=$targetSkill"
 }
@@ -163,7 +150,7 @@ function Install-CodexManualRemoteConnect {
   Write-Host "Codex manual remote-connect helper installed: $TargetScript"
 }
 
-Assert-CodexTargetGuard -RepoRoot $Root -TargetUserHome $UserHome -TargetCodexHome $CodexHome -TargetCcSwitchDb $CcSwitchDb
+Assert-Win11ProfileBoundary -TargetUserHome $UserHome -TargetCodexHome $CodexHome -TargetCcSwitchDb $CcSwitchDb
 
 if (-not $NoAgentWt) {
   Install-AgentWt -RepoRoot $Root -TargetHome $UserHome -TargetCodexHome $CodexHome

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -55,7 +56,7 @@ class LinkSkillsTests(unittest.TestCase):
         (self.base / 'pstack-poteto-mode').symlink_to(claude_pstack)
         # Symlink pointing into an agent-tools git checkout (like live WSL manage-worktrees) must repoint cleanly.
         checkout = self.home / 'projects/agent-tools'
-        self.write(checkout / 'scripts/install_layout.py', '# layout marker\n')
+        self.write(checkout / 'scripts/install_skills.py', '# installer marker\n')
         self.write(checkout / 'skills/manage-worktrees/SKILL.md', '# checkout copy\n')
         (self.base / 'manage-worktrees').symlink_to(checkout / 'skills/manage-worktrees')
         # Dangling retired link removed.
@@ -161,6 +162,21 @@ class LinkSkillsTests(unittest.TestCase):
         (self.base / 'task-routing').unlink()
         (self.base / 'task-routing').symlink_to(self.home)
         self.assertEqual(skills.check_links(self.home, self.base, self.install), ['task-routing'])
+
+    def test_install_root_returns_logical_path_without_resolving_symlink_and_rejects_relative(self):
+        checkout = self.home / 'checkout'
+        checkout.mkdir()
+        link = self.home / '.local/lib/agent-tools-symlink'
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(checkout)
+        with patch.dict(os.environ, {'AGENT_TOOLS_INSTALL_ROOT': str(link)}):
+            self.assertEqual(skills.install_root(self.home), link)
+        with patch.dict(os.environ, {'AGENT_TOOLS_INSTALL_ROOT': 'relative/path'}):
+            with self.assertRaisesRegex(ValueError, 'must be absolute'):
+                skills.install_root(self.home)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('AGENT_TOOLS_INSTALL_ROOT', None)
+            self.assertEqual(skills.install_root(self.home), self.home / '.local/lib/agent-tools')
 
 
 if __name__ == '__main__':

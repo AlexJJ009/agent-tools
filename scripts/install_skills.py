@@ -23,12 +23,6 @@ from pathlib import Path
 import shutil
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from scripts import install_layout as layout  # noqa: E402
-
 KEPT = (
     "academic-writing",
     "teaching-reconstruction",
@@ -66,10 +60,23 @@ RETIRED = (
 CODEX_SKILLS = ("manage-worktrees",)
 
 
+def install_root(home: Path | None = None) -> Path:
+    """Return the logical install root: AGENT_TOOLS_INSTALL_ROOT, else <home>/.local/lib/agent-tools."""
+    value = os.environ.get("AGENT_TOOLS_INSTALL_ROOT")
+    if value:
+        path = Path(value).expanduser()
+    else:
+        base = Path(home).expanduser() if home is not None else Path.home()
+        path = base / ".local/lib/agent-tools"
+    if not path.is_absolute():
+        raise ValueError(f"install root must be absolute: {path}")
+    return Path(os.path.abspath(path))
+
+
 def source_dir(install: Path, name: str) -> Path:
     path = install / "skills" / name
     if not (path / "SKILL.md").is_file():
-        raise ValueError(f"skill source missing: {path}; run scripts/install.sh to install the software copy")
+        raise ValueError(f"skill source missing: {path}; run scripts/install.sh to link the install root")
     return path
 
 
@@ -77,7 +84,8 @@ def owned_roots(home: Path, install: Path) -> tuple[Path, ...]:
     """Locations whose symlink targets this installer owns and may repoint."""
     roots: list[Path] = [
         install,
-        home / layout.LEGACY_DATA_LAYOUT,
+        install.resolve(),
+        home / ".local/share/agent-tools",
         home / ".local/share/agent-workflow",
         home / ".agents/skills",
         home / ".claude/skills",
@@ -96,7 +104,7 @@ def _is_agent_tools_checkout_skill(target: Path, skill_name: str) -> bool:
     """True when `target` is `<repo>/skills/<skill_name>` inside an agent-tools checkout."""
     if target.name != skill_name or target.parent.name != "skills":
         return False
-    return (target.parent.parent / "scripts/install_layout.py").is_file()
+    return (target.parent.parent / "scripts/install_skills.py").is_file()
 
 
 def _owned(link: Path, roots: tuple[Path, ...]) -> bool:
@@ -241,7 +249,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     home = Path.home().resolve()
     try:
-        install = layout.install_root(home)
+        install = install_root(home)
         targets = _targets_for_profile(home, include_claude=args.claude)
         if args.check:
             drifts = {str(base): check_links(home, base, install, names) for base, names in targets}

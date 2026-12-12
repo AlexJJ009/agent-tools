@@ -3,8 +3,7 @@
 set -euo pipefail
 
 SOURCE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-# Empty: scripts/install_layout.py resolves the software install root (~/.local/lib/agent-tools).
-INSTALL_DIR="${AGENT_TOOLS_HOME:-}"
+INSTALL_DIR=""
 INSTALL_AGENT_WT=1
 INSTALL_LEARNING_SKILLS=1
 CLAUDE_CODE_MODE="${CLAUDE_CODE_MODE:-never}"
@@ -132,8 +131,8 @@ backup_and_link() {
 }
 
 install_agent_wt() {
-  local launcher_source="$INSTALL_REAL/bin/agent-wt"
-  local skill_source="$INSTALL_REAL/skills/manage-worktrees"
+  local launcher_source="$INSTALL_LOGICAL/bin/agent-wt"
+  local skill_source="$INSTALL_LOGICAL/skills/manage-worktrees"
   local launcher_target="${AGENT_WT_PATH:-$HOME/.local/bin/agent-wt}"
 
   if [[ ! -x "$launcher_source" ]]; then
@@ -152,7 +151,7 @@ install_agent_wt() {
 }
 
 install_ci_watch() {
-  local launcher_source="$INSTALL_REAL/bin/ci-watch"
+  local launcher_source="$INSTALL_LOGICAL/bin/ci-watch"
   local launcher_target="${CI_WATCH_PATH:-$HOME/.local/bin/ci-watch}"
 
   if [[ ! -x "$launcher_source" ]]; then
@@ -166,9 +165,9 @@ install_ci_watch() {
 }
 
 install_bash_guard() {
-  local claude_src="$INSTALL_REAL/bin/claude-bash-guard"
-  local acp_src="$INSTALL_REAL/bin/acp-bash-guard"
-  local lib_src="$INSTALL_REAL/claude_guard"
+  local claude_src="$INSTALL_LOGICAL/bin/claude-bash-guard"
+  local acp_src="$INSTALL_LOGICAL/bin/acp-bash-guard"
+  local lib_src="$INSTALL_LOGICAL/claude_guard"
   local claude_dst="${CLAUDE_BASH_GUARD_PATH:-$HOME/.local/bin/claude-bash-guard}"
   local acp_dst="${ACP_BASH_GUARD_PATH:-$HOME/.local/bin/acp-bash-guard}"
   local lib_dst="${CLAUDE_GUARD_LIB_PATH:-$HOME/.local/lib/claude_guard}"
@@ -241,6 +240,87 @@ check_managed_links() {
     fi
   done
   return "$drift"
+}
+
+check_install_root() {
+  local drift=0
+  if [[ "$INSTALL_LOGICAL" != "$SOURCE_REAL" ]]; then
+    if [[ ! -L "$INSTALL_LOGICAL" ]]; then
+      echo "install root is not a symlink: $INSTALL_LOGICAL (expected -> $SOURCE_REAL)" >&2
+      drift=1
+    else
+      local target_link target_real
+      target_link="$(readlink -- "$INSTALL_LOGICAL")"
+      target_real="$(readlink -f -- "$INSTALL_LOGICAL" 2>/dev/null || true)"
+      if [[ "$target_link" != "$SOURCE_REAL" && "$target_real" != "$SOURCE_REAL" ]]; then
+        echo "install root symlink drift: $INSTALL_LOGICAL -> $target_link (expected -> $SOURCE_REAL)" >&2
+        drift=1
+      elif [[ ! -d "$INSTALL_LOGICAL" ]]; then
+        echo "install root symlink broken: $INSTALL_LOGICAL -> $target_link" >&2
+        drift=1
+      fi
+    fi
+  elif [[ ! -d "$INSTALL_LOGICAL" ]]; then
+    echo "install root missing: $INSTALL_LOGICAL" >&2
+    drift=1
+  fi
+
+  if [[ -e "$LEGACY_SHARE_DIR" || -L "$LEGACY_SHARE_DIR" ]]; then
+    echo "legacy directory still exists: $LEGACY_SHARE_DIR" >&2
+    drift=1
+  fi
+
+  return "$drift"
+}
+
+cleanup_legacy_share_dir() {
+  local legacy_share="$1"
+  if [[ ! -e "$legacy_share" && ! -L "$legacy_share" ]]; then
+    return 0
+  fi
+
+  "$PYTHON_BIN" - "$legacy_share" "$HOME" <<'PY'
+from datetime import datetime
+from pathlib import Path
+import shutil
+import sys
+
+legacy = Path(sys.argv[1])
+home = Path(sys.argv[2])
+
+if not legacy.exists() and not legacy.is_symlink():
+    raise SystemExit(0)
+
+def is_effectively_empty(path: Path) -> bool:
+    if path.is_symlink() or not path.is_dir():
+        return False
+    children = list(path.iterdir())
+    if not children:
+        return True
+    if len(children) == 1 and children[0].name == "logs":
+        logs = children[0]
+        if not logs.is_symlink() and logs.is_dir() and not any(logs.iterdir()):
+            return True
+    return False
+
+if is_effectively_empty(legacy):
+    logs = legacy / "logs"
+    if logs.is_dir() and not logs.is_symlink():
+        logs.rmdir()
+    legacy.rmdir()
+    print(f"Removed empty legacy directory: {legacy}")
+else:
+    backup_root = home / ".agent-tools-backups"
+    backup_root.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    dest = backup_root / f"agent-tools-share-{ts}"
+    counter = 1
+    while dest.exists() or dest.is_symlink():
+        dest = backup_root / f"agent-tools-share-{ts}-{counter}"
+        counter += 1
+    shutil.move(str(legacy), str(dest))
+    print(f"Backed up legacy directory: {dest}")
+PY
 }
 
 
@@ -329,19 +409,20 @@ user-level skills, and the optional Claude Code adapter. It does not configure
 Codex or cc-switch; run scripts/setup/{codex,cc-switch}.sh for that.
 
 Options:
-  --install-dir PATH       Install the software copy to PATH. Default:
-                           $AGENT_TOOLS_INSTALL_ROOT or ~/.local/lib/agent-tools.
-                           Refused when PATH and the data root overlap.
+  --install-dir PATH       Symlink the install root at PATH to this checkout.
+                           Default: $AGENT_TOOLS_INSTALL_ROOT or
+                           ~/.local/lib/agent-tools. Must be an absolute path.
   --no-agent-wt            Do not install the agent-wt or ci-watch launchers.
   --no-learning-skills     Do not link skills into ~/.agents/skills.
   --no-agent-core          Do not auto-verify or run ~/agent-core/scripts/install.sh.
   --claude-code MODE       never|existing|latest. Default: never. Opt in to
-                           the Claude adapter (skill links, context view);
+                           the Claude adapter (skill links, ~/.claude/rules/agent-tools.md);
                            latest also installs/updates the native CLI.
   --no-claude-code         Skip the optional Claude adapter (existing state kept).
-  --check                  Install nothing. Byte-compare the install root and
-                           managed links against the source tree, flag
-                           software left in the data root; exit 1 on any drift.
+  --check                  Install nothing. Verify the install-root symlink,
+                           managed launcher/guard/skill links, optional Claude
+                           adapter, and absence of ~/.local/share/agent-tools;
+                           exit 1 on any drift.
   -h, --help               Show this help.
 EOF
 }
@@ -349,6 +430,10 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --install-dir)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "missing value for --install-dir" >&2
+        exit 2
+      fi
       INSTALL_DIR="$2"
       shift 2
       ;;
@@ -361,6 +446,10 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --claude-code)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "missing value for --claude-code" >&2
+        exit 2
+      fi
       CLAUDE_CODE_MODE="$2"
       shift 2
       ;;
@@ -393,19 +482,36 @@ case "$CLAUDE_CODE_MODE" in
   *) echo "invalid --claude-code mode: $CLAUDE_CODE_MODE" >&2; exit 2 ;;
 esac
 
-# Software and application data stay in separate, non-overlapping roots.
+SOURCE_REAL="$(cd "$SOURCE_DIR" && pwd -P)"
 select_python_bin
-LAYOUT="$SOURCE_DIR/scripts/install_layout.py"
-layout_args=(--source "$SOURCE_DIR")
-[[ -n "$INSTALL_DIR" ]] && layout_args+=(--install-root "$INSTALL_DIR")
-INSTALL_DIR="$("$PYTHON_BIN" "$LAYOUT" roots "${layout_args[@]}")"
-DATA_ROOT="$("$PYTHON_BIN" "$LAYOUT" data-root)"
+RAW_INSTALL_DIR="${INSTALL_DIR:-${AGENT_TOOLS_INSTALL_ROOT:-$HOME/.local/lib/agent-tools}}"
+INSTALL_LOGICAL="$("$PYTHON_BIN" - "$RAW_INSTALL_DIR" <<'PY'
+import os
+import sys
+
+raw = os.path.expanduser(sys.argv[1])
+if not os.path.isabs(raw):
+    print(f"install root must be absolute: {sys.argv[1]}", file=sys.stderr)
+    raise SystemExit(1)
+print(os.path.abspath(raw))
+PY
+)"
+LEGACY_SHARE_DIR="$("$PYTHON_BIN" - "$HOME/.local/share/agent-tools" <<'PY'
+import os
+import sys
+
+print(os.path.abspath(os.path.expanduser(sys.argv[1])))
+PY
+)"
+if [[ "$INSTALL_LOGICAL" == "$LEGACY_SHARE_DIR" ]]; then
+  echo "install root cannot use retired path: $LEGACY_SHARE_DIR" >&2
+  exit 1
+fi
 
 if [[ "${CHECK_ONLY:-0}" -eq 1 ]]; then
-  SOURCE_REAL="$(cd "$SOURCE_DIR" && pwd -P)"
-  export AGENT_TOOLS_INSTALL_ROOT="$INSTALL_DIR"
+  export AGENT_TOOLS_INSTALL_ROOT="$INSTALL_LOGICAL"
+  export AGENT_TOOLS_SOURCE_ROOT="$SOURCE_REAL"
   claude_status=0
-  select_python_bin
   if [[ "$CLAUDE_CODE_MODE" != never ]] && ! "$PYTHON_BIN" "$SOURCE_REAL/scripts/install_claude.py" --agent-core-home "$AGENT_CORE_DIR" --check; then
     claude_status=1
   fi
@@ -415,43 +521,30 @@ if [[ "${CHECK_ONLY:-0}" -eq 1 ]]; then
     claude_status=1
   fi
   links_status=0
-  check_managed_links "$INSTALL_DIR" || links_status=1
-  layout_status=0
-  "$PYTHON_BIN" "$LAYOUT" check --source "$SOURCE_REAL" --install-root "$INSTALL_DIR" || layout_status=1
-  [[ "$claude_status" -eq 0 && "$links_status" -eq 0 && "$layout_status" -eq 0 ]]
+  check_managed_links "$INSTALL_LOGICAL" || links_status=1
+  root_status=0
+  check_install_root || root_status=1
+  [[ "$claude_status" -eq 0 && "$links_status" -eq 0 && "$root_status" -eq 0 ]]
   exit "$?"
 fi
 
-mkdir -p "$INSTALL_DIR"
-SOURCE_REAL="$(cd "$SOURCE_DIR" && pwd -P)"
-INSTALL_REAL="$(mkdir -p "$INSTALL_DIR" && cd "$INSTALL_DIR" && pwd -P)"
-
-if [[ "$SOURCE_REAL" != "$INSTALL_REAL" ]]; then
-  # Manifest sync: update changed files, delete files the previous install wrote
-  # that are no longer shipped, and report (never delete) unmanaged files.
-  "$PYTHON_BIN" "$LAYOUT" sync --source "$SOURCE_REAL" --install-root "$INSTALL_REAL"
+if [[ "$INSTALL_LOGICAL" != "$SOURCE_REAL" ]]; then
+  if [[ ! -L "$INSTALL_LOGICAL" && -d "$INSTALL_LOGICAL" && "$(cd "$INSTALL_LOGICAL" && pwd -P)" == "$SOURCE_REAL" ]]; then
+    :
+  else
+    backup_and_link "$SOURCE_REAL" "$INSTALL_LOGICAL"
+  fi
 fi
-# The Python installers resolve the same install root and source checkout.
-export AGENT_TOOLS_INSTALL_ROOT="$INSTALL_REAL"
+
+# The Python installers resolve the same logical install root and source checkout.
+export AGENT_TOOLS_INSTALL_ROOT="$INSTALL_LOGICAL"
 export AGENT_TOOLS_SOURCE_ROOT="$SOURCE_REAL"
-
-chmod +x "$INSTALL_REAL/scripts/install.sh"
-if [[ -d "$INSTALL_REAL/bin" ]]; then
-  chmod +x "$INSTALL_REAL"/bin/*
-fi
-if [[ -d "$INSTALL_REAL/scripts" ]]; then
-  chmod +x "$INSTALL_REAL"/scripts/*
-  chmod +x "$INSTALL_REAL"/scripts/setup/*.sh
-fi
-
-mkdir -p "$DATA_ROOT/logs"
 
 configure_local_bin_path
 if [[ "$INSTALL_AGENT_CORE_ENTRIES" -eq 1 ]]; then
   verify_agent_core_entries
 fi
 if [[ "$CLAUDE_CODE_MODE" != never ]]; then
-  select_python_bin
   claude_args=(--agent-core-home "$AGENT_CORE_DIR")
   if [[ "$CLAUDE_CODE_MODE" == latest ]]; then
     claude_args+=(--install-cli)
@@ -459,27 +552,28 @@ if [[ "$CLAUDE_CODE_MODE" != never ]]; then
     command -v claude >/dev/null || { echo "Claude Code missing; use --claude-code latest" >&2; exit 1; }
     claude --version
   fi
-  "$PYTHON_BIN" "$INSTALL_REAL/scripts/install_claude.py" "${claude_args[@]}"
+  "$PYTHON_BIN" "$INSTALL_LOGICAL/scripts/install_claude.py" "${claude_args[@]}"
 fi
 install_bash_guard
 if [[ "$INSTALL_AGENT_WT" -eq 1 ]]; then
   install_agent_wt
   install_ci_watch
 fi
-select_python_bin
 if [[ "$INSTALL_LEARNING_SKILLS" -eq 1 ]]; then
   skills_args=()
   [[ "$CLAUDE_CODE_MODE" != never ]] && skills_args+=(--claude)
-  "$PYTHON_BIN" "$INSTALL_REAL/scripts/install_skills.py" "${skills_args[@]}" \
+  "$PYTHON_BIN" "$INSTALL_LOGICAL/scripts/install_skills.py" "${skills_args[@]}" \
     || echo "WARNING: skills were not linked." >&2
 fi
+if [[ "$SOURCE_REAL" != "$LEGACY_SHARE_DIR" ]]; then
+  cleanup_legacy_share_dir "$LEGACY_SHARE_DIR"
+fi
 
-# All consumers now point at the install root; remove software left in the data
-# root by earlier --install-dir <data root> installs. Data and unknown items stay.
-"$PYTHON_BIN" "$INSTALL_REAL/scripts/install_layout.py" migrate --source "$SOURCE_REAL" --install-root "$INSTALL_REAL"
-
-echo "Installed agent-tools in $INSTALL_REAL"
-echo "Data root (logs): $DATA_ROOT"
+if [[ "$INSTALL_LOGICAL" != "$SOURCE_REAL" ]]; then
+  echo "Installed agent-tools at $INSTALL_LOGICAL -> $SOURCE_REAL"
+else
+  echo "Installed agent-tools in $INSTALL_LOGICAL"
+fi
 echo "agent-tools PATH: $LOCAL_BIN_PATH_STATUS"
 echo "bash-guard: $BASH_GUARD_STATUS"
 if [[ "$INSTALL_AGENT_WT" -eq 1 ]]; then

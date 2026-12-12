@@ -13,6 +13,7 @@ INSTALL_AGENT_CORE_ENTRIES=1
 AGENT_CORE_ENTRIES_STATUS=""
 AGENT_WT_STATUS=""
 CI_WATCH_STATUS=""
+BASH_GUARD_STATUS=""
 LOCAL_BIN_PATH_STATUS=""
 
 # select_python_bin
@@ -98,7 +99,7 @@ PY
 backup_and_link() {
   local source="$1"
   local target="$2"
-  local timestamp backup
+  local timestamp backup backup_root name n
 
   if [[ ! -e "$source" && ! -L "$source" ]]; then
     echo "missing source for link: $source" >&2
@@ -108,14 +109,21 @@ backup_and_link() {
   mkdir -p "$(dirname "$target")"
 
   if [[ -L "$target" ]]; then
+    if [[ "$(readlink -- "$target")" == "$source" ]]; then
+      return 0
+    fi
     rm -f "$target"
   elif [[ -e "$target" ]]; then
+    backup_root="$HOME/.agent-tools-backups"
+    name="$(basename -- "$target")"
     timestamp="$(date +%Y%m%d-%H%M%S)"
-    if [[ -d "$target" ]]; then
-      backup="${target}.backup-${timestamp}"
-    else
-      backup="${target}.backup-${timestamp}"
-    fi
+    mkdir -p "$backup_root"
+    backup="${backup_root}/${name}-${timestamp}"
+    n=1
+    while [[ -e "$backup" || -L "$backup" ]]; do
+      backup="${backup_root}/${name}-${timestamp}-${n}"
+      n=$((n + 1))
+    done
     mv "$target" "$backup"
     echo "Backed up existing managed target: $backup"
   fi
@@ -155,6 +163,84 @@ install_ci_watch() {
 
   backup_and_link "$launcher_source" "$launcher_target"
   CI_WATCH_STATUS="$launcher_target"
+}
+
+install_bash_guard() {
+  local claude_src="$INSTALL_REAL/bin/claude-bash-guard"
+  local acp_src="$INSTALL_REAL/bin/acp-bash-guard"
+  local lib_src="$INSTALL_REAL/claude_guard"
+  local claude_dst="${CLAUDE_BASH_GUARD_PATH:-$HOME/.local/bin/claude-bash-guard}"
+  local acp_dst="${ACP_BASH_GUARD_PATH:-$HOME/.local/bin/acp-bash-guard}"
+  local lib_dst="${CLAUDE_GUARD_LIB_PATH:-$HOME/.local/lib/claude_guard}"
+
+  if [[ ! -x "$claude_src" ]]; then
+    BASH_GUARD_STATUS="failed: missing executable $claude_src"
+    echo "claude-bash-guard not installed: missing executable $claude_src" >&2
+    return 1
+  fi
+  if [[ ! -x "$acp_src" ]]; then
+    BASH_GUARD_STATUS="failed: missing executable $acp_src"
+    echo "acp-bash-guard not installed: missing executable $acp_src" >&2
+    return 1
+  fi
+  if [[ ! -d "$lib_src" ]]; then
+    BASH_GUARD_STATUS="failed: missing package $lib_src"
+    echo "claude_guard not installed: missing directory $lib_src" >&2
+    return 1
+  fi
+
+  backup_and_link "$claude_src" "$claude_dst"
+  backup_and_link "$acp_src" "$acp_dst"
+  if [[ "$lib_dst" != "$lib_src" ]]; then
+    backup_and_link "$lib_src" "$lib_dst"
+  fi
+  BASH_GUARD_STATUS="$claude_dst, $acp_dst, $lib_dst -> $lib_src"
+}
+
+check_managed_links() {
+  local expected_root="$1"
+  local drift=0
+  local pairs=(
+    "${CLAUDE_BASH_GUARD_PATH:-$HOME/.local/bin/claude-bash-guard}|${expected_root}/bin/claude-bash-guard|exec"
+    "${ACP_BASH_GUARD_PATH:-$HOME/.local/bin/acp-bash-guard}|${expected_root}/bin/acp-bash-guard|exec"
+  )
+  local lib_dst="${CLAUDE_GUARD_LIB_PATH:-$HOME/.local/lib/claude_guard}"
+  if [[ "$lib_dst" != "${expected_root}/claude_guard" ]]; then
+    pairs+=("${lib_dst}|${expected_root}/claude_guard|dir")
+  fi
+  if [[ "$INSTALL_AGENT_WT" -eq 1 ]]; then
+    pairs+=(
+      "${AGENT_WT_PATH:-$HOME/.local/bin/agent-wt}|${expected_root}/bin/agent-wt|exec"
+      "${CI_WATCH_PATH:-$HOME/.local/bin/ci-watch}|${expected_root}/bin/ci-watch|exec"
+    )
+  fi
+
+  local entry target expected kind actual
+  for entry in "${pairs[@]}"; do
+    target="${entry%%|*}"
+    entry="${entry#*|}"
+    expected="${entry%%|*}"
+    kind="${entry#*|}"
+    if [[ ! -L "$target" ]]; then
+      echo "managed link missing or not a symlink: $target (expected -> $expected)" >&2
+      drift=1
+      continue
+    fi
+    actual="$(readlink -- "$target")"
+    if [[ "$actual" != "$expected" ]]; then
+      echo "managed link drift: $target -> $actual (expected -> $expected)" >&2
+      drift=1
+      continue
+    fi
+    if [[ "$kind" == "exec" && ! -x "$target" ]]; then
+      echo "managed launcher not executable: $target" >&2
+      drift=1
+    elif [[ "$kind" == "dir" && ! -d "$target" ]]; then
+      echo "managed directory link broken: $target" >&2
+      drift=1
+    fi
+  done
+  return "$drift"
 }
 
 
@@ -237,9 +323,10 @@ usage() {
 Usage:
   install.sh [options]
 
-Installs Agent Tools: the install root, launchers on PATH, skills, agent-wt,
-ci-watch and the optional Claude Code adapter. It does not configure Codex or
-cc-switch; run scripts/setup/{codex,cc-switch}.sh for that.
+Installs Agent Tools: the install root, launchers on PATH (agent-wt, ci-watch,
+claude-bash-guard, acp-bash-guard), ~/.local/lib/claude_guard compatibility link,
+user-level skills, and the optional Claude Code adapter. It does not configure
+Codex or cc-switch; run scripts/setup/{codex,cc-switch}.sh for that.
 
 Options:
   --install-dir PATH       Install the software copy to PATH. Default:
@@ -319,15 +406,19 @@ if [[ "${CHECK_ONLY:-0}" -eq 1 ]]; then
   export AGENT_TOOLS_INSTALL_ROOT="$INSTALL_DIR"
   claude_status=0
   select_python_bin
-  if [[ "$CLAUDE_CODE_MODE" != never ]] && ! "$PYTHON_BIN" "$SOURCE_REAL/scripts/install_claude.py" --check; then
+  if [[ "$CLAUDE_CODE_MODE" != never ]] && ! "$PYTHON_BIN" "$SOURCE_REAL/scripts/install_claude.py" --agent-core-home "$AGENT_CORE_DIR" --check; then
     claude_status=1
   fi
-  if [[ "$INSTALL_LEARNING_SKILLS" -eq 1 ]] && ! "$PYTHON_BIN" "$SOURCE_REAL/scripts/install_skills.py" --check; then
+  skills_check_args=(--check)
+  [[ "$CLAUDE_CODE_MODE" != never ]] && skills_check_args+=(--claude)
+  if [[ "$INSTALL_LEARNING_SKILLS" -eq 1 ]] && ! "$PYTHON_BIN" "$SOURCE_REAL/scripts/install_skills.py" "${skills_check_args[@]}"; then
     claude_status=1
   fi
+  links_status=0
+  check_managed_links "$INSTALL_DIR" || links_status=1
   layout_status=0
   "$PYTHON_BIN" "$LAYOUT" check --source "$SOURCE_REAL" --install-root "$INSTALL_DIR" || layout_status=1
-  [[ "$claude_status" -eq 0 && "$layout_status" -eq 0 ]]
+  [[ "$claude_status" -eq 0 && "$links_status" -eq 0 && "$layout_status" -eq 0 ]]
   exit "$?"
 fi
 
@@ -369,13 +460,16 @@ if [[ "$CLAUDE_CODE_MODE" != never ]]; then
   fi
   "$PYTHON_BIN" "$INSTALL_REAL/scripts/install_claude.py" "${claude_args[@]}"
 fi
+install_bash_guard
 if [[ "$INSTALL_AGENT_WT" -eq 1 ]]; then
   install_agent_wt
   install_ci_watch
 fi
 select_python_bin
 if [[ "$INSTALL_LEARNING_SKILLS" -eq 1 ]]; then
-  "$PYTHON_BIN" "$INSTALL_REAL/scripts/install_skills.py" \
+  skills_args=()
+  [[ "$CLAUDE_CODE_MODE" != never ]] && skills_args+=(--claude)
+  "$PYTHON_BIN" "$INSTALL_REAL/scripts/install_skills.py" "${skills_args[@]}" \
     || echo "WARNING: skills were not linked." >&2
 fi
 
@@ -386,6 +480,7 @@ fi
 echo "Installed agent-tools in $INSTALL_REAL"
 echo "Data root (logs): $DATA_ROOT"
 echo "agent-tools PATH: $LOCAL_BIN_PATH_STATUS"
+echo "bash-guard: $BASH_GUARD_STATUS"
 if [[ "$INSTALL_AGENT_WT" -eq 1 ]]; then
   echo "agent-wt: $AGENT_WT_STATUS"
   echo "ci-watch: $CI_WATCH_STATUS"

@@ -2,7 +2,7 @@
 
 Date: 2026-10-04
 
-Status: Accepted
+Status: Accepted (updated 2026-12-12: the legacy WSL2 Codex proxy wrapper noted below was retired under [ADR 0012](0012-retire-workflow-runtime.md) when standalone Codex machine setup left Agent Tools)
 
 ## Context and Problem Statement
 

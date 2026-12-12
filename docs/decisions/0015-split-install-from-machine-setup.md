@@ -2,7 +2,7 @@
 
 Date: 2026-11-13
 
-Status: Accepted (partially superseded by [ADR 0012](0012-retire-workflow-runtime.md) on 2026-12-11 and 2026-12-12: `scripts/setup/host.sh`, `scripts/bootstrap_autodl_ai_tools.sh`, `scripts/setup/codex.sh`, and Win11 scripts (`scripts/install-win11.ps1`, `scripts/restart-codex-manual-remote.ps1`, `bin/agent-wt.ps1`) were retired; `scripts/setup/cc-switch.sh` is retained)
+Status: Superseded by [ADR 0012](0012-retire-workflow-runtime.md) (2026-12-12: all `scripts/setup/*.sh` machine-setup scripts were retired; `cc-switch` 5.13+ manages updates and Codex config projection natively, leaving `scripts/install.sh` as the sole WSL installer)
 
 ## Context and Problem Statement
 

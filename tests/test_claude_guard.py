@@ -29,6 +29,7 @@ from claude_guard.rules import command_rules, timeout as timeout_rule  # noqa: E
 
 CLAUDE_GUARD = str(ROOT / "bin" / "claude-bash-guard")
 ACP_GUARD = str(ROOT / "bin" / "acp-bash-guard")
+CODEX_GUARD = str(ROOT / "bin" / "codex-bash-guard")
 
 # Representative declarative config covering all shared rules.
 CONFIG = {
@@ -847,6 +848,98 @@ class RuleRegressionGuards(unittest.TestCase):
 
     def test_the_tool_timeout_ceiling_still_applies(self):
         self.assertTrue(reasons("echo hi", timeout=400000))
+
+
+class CodexBashGuardAndSessionContext(unittest.TestCase):
+    """Wire tests for `bin/codex-bash-guard` (PreToolUse Bash guard + SessionStart AGENTS.local.md)."""
+
+    def _run(self, event, *extra_args):
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+        return subprocess.run(
+            [CODEX_GUARD, *extra_args],
+            input=json.dumps(event),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+            env=env,
+        )
+
+    def test_pretooluse_enforces_project_rules_from_checkout_and_worktree_without_updated_input(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        main_repo, worktree = make_project(Path(tmp.name), worktree=True)
+
+        for cwd in (main_repo, worktree):
+            with self.subTest(cwd=cwd.name):
+                blocked = self._run(
+                    {"hook_event_name": "PreToolUse", "cwd": str(cwd), "tool_name": "Bash", "tool_input": {"command": "pytest tests/"}}
+                )
+                self.assertEqual(blocked.returncode, 2)
+                self.assertIn("pytest blocked", blocked.stderr)
+
+                # Codex argv-list / exec_command shape is normalized identically.
+                blocked_argv = self._run(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "cwd": str(cwd),
+                        "tool_name": "exec_command",
+                        "tool_input": {"cmd": ["git", "worktree", "add", "../wt", "feat"]},
+                    }
+                )
+                self.assertEqual(blocked_argv.returncode, 2)
+                self.assertIn("worktree add blocked", blocked_argv.stderr)
+
+                # Allowed long-deadline command must NOT emit Claude Code's `updatedInput` JSON on stdout.
+                allowed_long = self._run(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "cwd": str(cwd),
+                        "tool_name": "Bash",
+                        "tool_input": {"command": "phai-ssh --deadline 180 'echo hi'"},
+                    }
+                )
+                self.assertEqual(allowed_long.returncode, 0, allowed_long.stderr)
+                self.assertEqual(allowed_long.stdout.strip(), "")
+
+        # Outside every guarded checkout stays allowed.
+        outside = Path(tmp.name) / "unmanaged"
+        outside.mkdir()
+        res = self._run(
+            {"hook_event_name": "PreToolUse", "cwd": str(outside), "tool_name": "Bash", "tool_input": {"command": "pytest tests/"}}
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stdout.strip(), "")
+
+    def test_session_start_injects_agents_local_md_from_main_and_worktree(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        main_repo, worktree = make_project(Path(tmp.name), worktree=True)
+        local_md = main_repo / "AGENTS.local.md"
+        local_md.write_text("# Demo Local Facts\n- tool: demo-ssh\n", encoding="utf-8")
+
+        for cwd in (main_repo, worktree):
+            with self.subTest(cwd=cwd.name):
+                res = self._run(
+                    {"hook_event_name": "SessionStart", "cwd": str(cwd), "source": "startup"},
+                    "--session-start",
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                payload = json.loads(res.stdout)
+                out = payload["hookSpecificOutput"]
+                self.assertEqual(out["hookEventName"], "SessionStart")
+                self.assertIn("# Demo Local Facts", out["additionalContext"])
+                self.assertIn("demo-ssh", out["additionalContext"])
+                self.assertIn("bash_guard.py", out["additionalContext"])
+
+        outside = Path(tmp.name) / "plain"
+        outside.mkdir()
+        empty = self._run(
+            {"hook_event_name": "SessionStart", "cwd": str(outside), "source": "startup"},
+            "--session-start",
+        )
+        self.assertEqual(empty.returncode, 0)
+        self.assertEqual(empty.stdout.strip(), "")
 
 
 if __name__ == "__main__":

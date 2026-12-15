@@ -207,10 +207,12 @@ install_bash_guard() {
   local claude_src="$INSTALL_LOGICAL/bin/claude-bash-guard"
   local acp_src="$INSTALL_LOGICAL/bin/acp-bash-guard"
   local paseo_src="$INSTALL_LOGICAL/bin/acp-paseo-guard"
+  local codex_src="$INSTALL_LOGICAL/bin/codex-bash-guard"
   local lib_src="$INSTALL_LOGICAL/claude_guard"
   local claude_dst="${CLAUDE_BASH_GUARD_PATH:-$HOME/.local/bin/claude-bash-guard}"
   local acp_dst="${ACP_BASH_GUARD_PATH:-$HOME/.local/bin/acp-bash-guard}"
   local paseo_dst="${ACP_PASEO_GUARD_PATH:-$HOME/.local/bin/acp-paseo-guard}"
+  local codex_dst="${CODEX_BASH_GUARD_PATH:-$HOME/.local/bin/codex-bash-guard}"
   local lib_dst="${CLAUDE_GUARD_LIB_PATH:-$HOME/.local/lib/claude_guard}"
 
   if [[ ! -x "$claude_src" ]]; then
@@ -228,6 +230,11 @@ install_bash_guard() {
     echo "acp-paseo-guard not installed: missing executable $paseo_src" >&2
     return 1
   fi
+  if [[ ! -x "$codex_src" ]]; then
+    BASH_GUARD_STATUS="failed: missing executable $codex_src"
+    echo "codex-bash-guard not installed: missing executable $codex_src" >&2
+    return 1
+  fi
   if [[ ! -d "$lib_src" ]]; then
     BASH_GUARD_STATUS="failed: missing package $lib_src"
     echo "claude_guard not installed: missing directory $lib_src" >&2
@@ -237,10 +244,11 @@ install_bash_guard() {
   backup_and_link "$claude_src" "$claude_dst"
   backup_and_link "$acp_src" "$acp_dst"
   backup_and_link "$paseo_src" "$paseo_dst"
+  backup_and_link "$codex_src" "$codex_dst"
   if [[ "$lib_dst" != "$lib_src" ]]; then
     backup_and_link "$lib_src" "$lib_dst"
   fi
-  BASH_GUARD_STATUS="$claude_dst, $acp_dst, $paseo_dst, $lib_dst -> $lib_src"
+  BASH_GUARD_STATUS="$claude_dst, $acp_dst, $paseo_dst, $codex_dst, $lib_dst -> $lib_src"
 }
 
 check_managed_links() {
@@ -250,6 +258,7 @@ check_managed_links() {
     "${CLAUDE_BASH_GUARD_PATH:-$HOME/.local/bin/claude-bash-guard}|${expected_root}/bin/claude-bash-guard|exec"
     "${ACP_BASH_GUARD_PATH:-$HOME/.local/bin/acp-bash-guard}|${expected_root}/bin/acp-bash-guard|exec"
     "${ACP_PASEO_GUARD_PATH:-$HOME/.local/bin/acp-paseo-guard}|${expected_root}/bin/acp-paseo-guard|exec"
+    "${CODEX_BASH_GUARD_PATH:-$HOME/.local/bin/codex-bash-guard}|${expected_root}/bin/codex-bash-guard|exec"
   )
   local lib_dst="${CLAUDE_GUARD_LIB_PATH:-$HOME/.local/lib/claude_guard}"
   if [[ "$lib_dst" != "${expected_root}/claude_guard" ]]; then
@@ -433,8 +442,9 @@ Usage:
   install.sh [options]
 
 Installs Agent Tools: the install root, launchers on PATH (agent-wt, ci-watch,
-claude-bash-guard, acp-bash-guard, acp-paseo-guard), ~/.local/lib/claude_guard
-compatibility link, user-level skills, and the optional Claude Code adapter.
+claude-bash-guard, acp-bash-guard, acp-paseo-guard, codex-bash-guard),
+~/.local/lib/claude_guard compatibility link, user-level skills, and the
+optional Claude Code adapter.
 
 Options:
   --install-dir PATH       Symlink the install root at PATH to this checkout.

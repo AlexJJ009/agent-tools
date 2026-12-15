@@ -21,6 +21,7 @@ import os
 import re
 
 WRAPPER = os.path.join(".claude", "hooks", "bash_guard.py")
+LOCAL_INSTRUCTIONS = "AGENTS.local.md"
 
 
 def _worktree_main_root(path):
@@ -65,8 +66,8 @@ def _worktree_main_root(path):
         return None
 
 
-def find_wrapper(start):
-    """The nearest project guard at or above `start`, or None when the path is outside every guarded project."""
+def _find_upward(start, relpath):
+    """Walk up from `start` (following linked git worktrees back to the main checkout) to find `relpath`."""
     if not start:
         return None
     try:
@@ -74,18 +75,28 @@ def find_wrapper(start):
     except (OSError, ValueError):
         return None
     while True:
-        candidate = os.path.join(path, WRAPPER)
+        candidate = os.path.join(path, relpath)
         if os.path.isfile(candidate):
             return candidate
         main_root = _worktree_main_root(path)
         if main_root:
-            main_candidate = os.path.join(main_root, WRAPPER)
+            main_candidate = os.path.join(main_root, relpath)
             if os.path.isfile(main_candidate):
                 return main_candidate
         parent = os.path.dirname(path)
         if parent == path:
             return None
         path = parent
+
+
+def find_wrapper(start):
+    """The nearest project guard at or above `start`, or None when the path is outside every guarded project."""
+    return _find_upward(start, WRAPPER)
+
+
+def find_local_instructions(start):
+    """The nearest `AGENTS.local.md` at or above `start` (or in its linked worktree's main checkout)."""
+    return _find_upward(start, LOCAL_INSTRUCTIONS)
 
 
 def load_wrapper(path):

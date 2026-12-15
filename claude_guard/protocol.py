@@ -11,6 +11,7 @@ session, so it checks `project_match` itself and stays out of the way everywhere
 
 import json
 import os
+import shlex
 import signal
 import sys
 import traceback
@@ -23,6 +24,8 @@ ALLOW_MARKER = "# guard:allow"
 HEADER = "Blocked by .claude/hooks/bash_guard.py (keep the session responsive):"
 FOOTER = f"Explicit user request only: add `{ALLOW_MARKER} <reason>` to the command."
 READ_TIMEOUT = 8  # seconds; a hook that hangs on stdin would hang the session
+CODEX_SHELL_TOOLS = frozenset({"Bash", "shell", "local_shell", "exec_command", "container.exec"})
+SESSION_CONTEXT_MAX_BYTES = 24 * 1024
 
 
 def problems(tool_input, config):
@@ -130,8 +133,19 @@ def run_hook(config):
     return _refuse(found)
 
 
-def run_global_hook():
-    """Entry point for `~/.local/bin/claude-bash-guard`, registered once for every Claude Code session.
+def _codex_tool_input(event):
+    """Normalize Codex PreToolUse `tool_input` (`command` or `cmd`, string or argv list) for shared rules."""
+    raw = event.get("tool_input")
+    tool_input = dict(raw) if isinstance(raw, dict) else {}
+    command = tool_input.get("command", tool_input.get("cmd", ""))
+    if isinstance(command, list):
+        command = shlex.join(str(part) for part in command)
+    tool_input["command"] = command if isinstance(command, str) else ""
+    return tool_input
+
+
+def run_global_hook(*, codex=False):
+    """Entry point for `~/.local/bin/claude-bash-guard` (Claude Code) and `~/.local/bin/codex-bash-guard` (Codex).
 
     The counterpart of `acp.run_hook`: one registration serves every project, and the per-project scope
     stays in the project. It holds no rules and no project list -- it walks up from the event's cwd to
@@ -146,9 +160,17 @@ def run_global_hook():
     wrapper = None
     try:
         event = read_event()
-        if event is None or event.get("tool_name") != "Bash":
+        if event is None:
             return 0
-        start = event.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or ""
+        tool_name = event.get("tool_name")
+        if codex:
+            if tool_name not in CODEX_SHELL_TOOLS:
+                return 0
+            start = event.get("cwd") or ""
+        else:
+            if tool_name != "Bash":
+                return 0
+            start = event.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or ""
         wrapper = discover.find_wrapper(start)
         if wrapper is None:
             return 0
@@ -156,12 +178,54 @@ def run_global_hook():
         config = getattr(module, "CONFIG", None)
         if not config or not in_project({"cwd": start}, config, prefer_cwd=True):
             return 0
-        tool_input = event.get("tool_input") or {}
+        tool_input = _codex_tool_input(event) if codex else (event.get("tool_input") or {})
         found = evaluate_module(module, tool_input, config)
         if not found:
-            return raise_timeout(tool_input, config)
+            return 0 if codex else raise_timeout(tool_input, config)
     except Exception:  # noqa: BLE001 - a broken guard must block, not disappear
         if wrapper is None:
             return 0
         return _refuse([f"guard raised an exception, refusing the call until it is fixed:\n{traceback.format_exc()}"])
     return _refuse(found)
+
+
+def run_codex_session_start():
+    """SessionStart hook for Codex CLI: inject machine-local `AGENTS.local.md` and active guard notice.
+
+    Codex loads at most one `AGENTS.md` per directory and ignores `AGENTS.local.md` (and git-ignored
+    local files do not exist inside linked worktrees). Resolving `AGENTS.local.md` via `discover` gives
+    Codex the same local tool and guard context that Claude (`CLAUDE.local.md`) and Gemini (`GEMINI.md`)
+    load automatically, while staying silent in projects that have neither file.
+    """
+    event = read_event()
+    if event is None:
+        return 0
+    start = event.get("cwd") or ""
+    if not start:
+        return 0
+    parts = []
+    local_md = discover.find_local_instructions(start)
+    if local_md:
+        try:
+            with open(local_md, encoding="utf-8", errors="replace") as handle:
+                content = handle.read(SESSION_CONTEXT_MAX_BYTES).strip()
+        except OSError:
+            content = ""
+        if content:
+            parts.append(f"[Loaded machine-local project instructions from {local_md}]\n\n{content}")
+    wrapper = discover.find_wrapper(start)
+    if wrapper:
+        parts.append(f"[Active PreToolUse Bash guard: {wrapper}]")
+    if not parts:
+        return 0
+    print(
+        json.dumps(
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "additionalContext": "\n\n".join(parts),
+                }
+            }
+        )
+    )
+    return 0

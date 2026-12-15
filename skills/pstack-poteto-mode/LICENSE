@@ -1,8 +1,8 @@
-The pstack-* skills in ~/.claude/skills (pstack-poteto-mode with its principles and playbooks, pstack-architect,
+The pstack-* skills in ~/.agents/skills (pstack-poteto-mode with its principles and playbooks, pstack-architect,
 pstack-blast-radius, pstack-correct, pstack-create-verification-skill, pstack-maintain-verification-skill,
 pstack-no-comments, pstack-no-prose, pstack-overnight-contract, pstack-reframe, pstack-sharpen,
 pstack-show-me-your-work) are adapted from pstack 0.15.43–0.15.51
-(https://github.com/cursor/plugins/tree/main/pstack, base commit e1cc0312, synced through aa9d1dfe), under the licence below.
+(https://github.com/cursor/plugins/tree/main/pstack, base commit e1cc0312, synced through aa9d1dfe plus upstream PRs #1428 and #1518), under the licence below.
 
 MIT License
 

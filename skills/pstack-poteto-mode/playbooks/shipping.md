@@ -2,7 +2,7 @@
 
 **You own what lands on the main branch and what runs on the target. Land one verified branch at a time, keep the main branch still while it deploys, and accept the deploy on the real target.**
 
-This is the orchestrator's playbook. The project's release rules (phai-relay: `CLAUDE.local.md` working mode, `docs/release-checklist.md`, `docs/maintenance.md`) say which commands merge, deploy and accept; this playbook says what has to be true before each step. A worker runs none of it unless its brief says so in so many words.
+This is the orchestrator's playbook. The project's release rules (phai-relay: `AGENTS.local.md`, `docs/release-checklist.md`, `docs/maintenance.md`) say which commands merge, deploy and accept; this playbook says what has to be true before each step. A worker runs none of it unless its brief says so in so many words.
 
 1. **Each branch needs a verdict before it lands.** A verdict has three parts:
    - a passing test record at the branch head, from where the project runs its tests;

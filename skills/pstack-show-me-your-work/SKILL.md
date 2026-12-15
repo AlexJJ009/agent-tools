@@ -35,7 +35,7 @@ ts	phase	decision	why	evidence	result
 
 Write each entry the way you'd tell a teammate what you did: plain words, concrete actions, no abstract jargon.
 
-Use the helper: `/home/alex_mercer/.claude/skills/pstack-show-me-your-work/scripts/log.sh <logfile> <phase> <decision> <why> <evidence> <result>`. It stamps `ts`, writes the header on first use, strips stray tabs and newlines, and prefixes any cell starting with `=`, `+`, `-` or `@` with a single quote. A bare `printf` appending a row works too, but mind those same bytes if cells come from generated or user-supplied text.
+Use the helper: `/home/alex_mercer/.agents/skills/pstack-show-me-your-work/scripts/log.sh <logfile> <phase> <decision> <why> <evidence> <result>`. It stamps `ts`, writes the header on first use, strips stray tabs and newlines, and prefixes any cell starting with `=`, `+`, `-` or `@` with a single quote. A bare `printf` appending a row works too, but mind those same bytes if cells come from generated or user-supplied text.
 
 Log decision points and checkpoints, not every action: a fork chosen, a unit completed with its verification result, a pivot or revert with its trigger, a blocker surfaced, a gate fixed. For loop runs, one row per iteration. Skip the trivial and self-evident.
 
@@ -52,7 +52,7 @@ The log is a working artifact. Keep it at `decisions.tsv` in the work's artifact
 
 ## Audit the log against the transcript
 
-At the end of the run, before handing back, check that the log told the truth. Read this run's own record: for Claude Code, the session transcript under `~/.claude/projects/<workspace-slug>/` (this workspace's folder only, never a glob across projects); for a Paseo worker, its timeline (`paseo logs <id>`); for a Codex job, its recorded events. Walk this run's rows against what actually happened. Each stretch of them begins at one of this run's `start` rows, or at the first row if this run created the log, and ends at the next `start` row of another run.
+At the end of the run, before handing back, check that the log told the truth. Read this run's own record: for a Paseo worker, its timeline (`paseo logs <id>`); for Codex, this workspace's session rollout under `${CODEX_HOME:-~/.codex}/sessions/` or `archived_sessions/`; for Gemini / Antigravity, this conversation's `transcript.jsonl`; for Claude Code, the session transcript under `~/.claude/projects/<workspace-slug>/` (this workspace's folder only, never a glob across projects). Walk this run's rows against what actually happened. Each stretch of them begins at one of this run's `start` rows, or at the first row if this run created the log, and ends at the next `start` row of another run.
 
 - Check that every row maps to a real decision or action.
 - Check that each row's evidence resolves and shows what the row claims.
@@ -62,14 +62,14 @@ Correct the log, not the story. The audit never edits or removes a row, even an 
 
 ## Cross-model review of the trail
 
-Before handing back, have a model from another vendor than the one that did the work read the trail and the run's record: Codex (`gpt-6.2-sol`) when Claude did the work, an Opus 5.5 worker when Codex did. Self-review is not a substitute. The reviewer flags what the user should pay attention to; it does not redo the work.
+Before handing back, have a model from another vendor than the one that did the work read the trail and the run's record: a fresh Gemini 4 Neon worker when `codex/gpt-6.3-astra` did the work, or `codex/gpt-6.3-astra` (`high`) when Gemini (or Claude) did. Self-review is not a substitute. The reviewer flags what the user should pay attention to; it does not redo the work.
 
 - Decisions logged with weak or absent evidence.
 - Verification steps skipped, or claimed without proof in the record.
 - Choices that look risky in hindsight (premature, scope-creeping, papering over a symptom).
 - Gaps the user would otherwise miss on a casual skim.
 
-The reviewer's flags are input. Opus writes the reply. Every reply for a run that produced a trail ends with an "Attention" section. Lead with the reviewer's model on its own line (`reviewed by <model>`), then list each flag, pointing at specific rows or moments. "No flags" is a valid value; the model line is not optional.
+The reviewer's flags are input. The orchestrator writes the reply. Every reply for a run that produced a trail ends with an "Attention" section. Lead with the reviewer's model on its own line (`reviewed by <model>`), then list each flag, pointing at specific rows or moments. "No flags" is a valid value; the model line is not optional.
 
 ## Reviewing the trail
 

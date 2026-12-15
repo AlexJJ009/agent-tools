@@ -32,6 +32,7 @@ To also install and verify `~/.claude/rules/agent-tools.md` and Claude skill lin
    - `ci-watch` -> `~/.local/lib/agent-tools/bin/ci-watch` (skipped by `--no-agent-wt`)
    - `claude-bash-guard` -> `~/.local/lib/agent-tools/bin/claude-bash-guard`
    - `acp-bash-guard` -> `~/.local/lib/agent-tools/bin/acp-bash-guard`
+   - `acp-paseo-guard` -> `~/.local/lib/agent-tools/bin/acp-paseo-guard`
    A managed PATH block for `~/.local/bin` is added to `~/.profile` and existing
    `~/.bashrc` / `~/.zshrc` files.
 3. **Legacy `claude_guard` import path**:
@@ -75,17 +76,21 @@ config snippets natively via `cc-switch update` and `cc-switch config` (see
 [ADR 0012](decisions/0012-retire-workflow-runtime.md) and
 [ADR 0015](decisions/0015-split-install-from-machine-setup.md)).
 
-## Stateless Bash Guard Registration
+## Stateless Guard Registration
 
-`install.sh` installs `~/.local/bin/claude-bash-guard` and
-`~/.local/bin/acp-bash-guard` on `PATH`, but leaves global hook registration to
-the user:
+`install.sh` installs `~/.local/bin/claude-bash-guard`,
+`~/.local/bin/acp-bash-guard`, and `~/.local/bin/acp-paseo-guard` on `PATH`, but
+leaves global hook registration to the user:
 
 - **Claude Code**: register `~/.local/bin/claude-bash-guard` as a `PreToolUse`
   `Bash` hook in `~/.claude/settings.json`.
-- **Antigravity ACP**: register `~/.local/bin/acp-bash-guard` as a `PreToolUse`
-  hook in `~/.gemini/config/hooks.json`.
+- **Antigravity ACP**: register `~/.local/bin/acp-bash-guard` (`run_command`)
+  and `~/.local/bin/acp-paseo-guard` (`mcp_paseo_(create_agent|update_agent|create_schedule|update_schedule)|swarm|run_command`;
+  pass `--block-claude` in a separate toggleable entry to retire all Claude
+  dispatches) as `PreToolUse` hooks in `~/.gemini/config/hooks.json`.
 
-Both launchers are stateless and project-scoped: they walk up from the event's
-`cwd` (following linked git worktrees back to the main checkout) to
-`.claude/hooks/bash_guard.py`. Projects without that wrapper are unguarded.
+The Bash launchers walk up from the event's `cwd` (following linked git
+worktrees back to the main checkout) to `.claude/hooks/bash_guard.py`; projects
+without that wrapper are unguarded for shell responsiveness rules.
+`acp-paseo-guard` enforces Gemini-orchestrated Paseo model and reasoning-effort
+rules across all directories.

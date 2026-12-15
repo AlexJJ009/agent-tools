@@ -26,7 +26,7 @@ Only edit the verification skill's own directory: its SKILL.md, `features/`, and
 
 1. **Index hygiene.** Read the feature map README and list its sibling files. Fix missing, extra, duplicate or dead entries. Keep it light; no generated inventory.
 
-2. **Source wave.** One read-only worker per feature file, launched in parallel: Sonnet or Haiku subagents, or a Codex job when the source is large (see the Models table in **pstack-poteto-mode**). Each explains "how does this user-facing feature work?" from source, flags likely doc drift with `file:line` citations, and returns one concise live-verification recipe. Workers never drive the system and never edit files. Return shape: feature summary / source entry points / likely drift or none / one recipe.
+2. **Source wave.** One read-only worker per feature file, launched in parallel using Mechanical / read-only workers or session-native read-only subagents (see the Models table in **pstack-poteto-mode**). Each explains "how does this user-facing feature work?" from source, flags likely doc drift with `file:line` citations, and returns one concise live-verification recipe. Workers never drive the system and never edit files. Return shape: feature summary / source entry points / likely drift or none / one recipe.
 
 3. **Reconcile.** Every feature file has a returned summary. Merge overlapping recipes into as few target states as practical. Spot-check cited drift; don't re-prove clean claims. Sweep recent churn (`git log` since the map last changed) for user-facing commands, flags, routes or outputs the map lacks, and require a concrete source path before calling one missing.
 

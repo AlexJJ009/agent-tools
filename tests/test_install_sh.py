@@ -127,7 +127,7 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(os.readlink(self.lib), str(self.checkout))
         self.assertFalse(self.share.exists())
         self.assertFalse(self.share.is_symlink())
-        for launcher in ('agent-wt', 'ci-watch', 'claude-bash-guard', 'acp-bash-guard'):
+        for launcher in ('agent-wt', 'ci-watch', 'claude-bash-guard', 'acp-bash-guard', 'acp-paseo-guard'):
             installed_launcher = self.home / '.local/bin' / launcher
             self.assertTrue(installed_launcher.is_symlink(), f'not symlink: {installed_launcher}')
             self.assertEqual(os.readlink(installed_launcher), str(self.lib / 'bin' / launcher))
@@ -244,7 +244,7 @@ class InstallScriptTests(unittest.TestCase):
             os.readlink(self.home / '.codex/skills/manage-worktrees'),
             str(self.lib / 'skills/manage-worktrees'),
         )
-        for launcher in ('agent-wt', 'ci-watch', 'claude-bash-guard', 'acp-bash-guard'):
+        for launcher in ('agent-wt', 'ci-watch', 'claude-bash-guard', 'acp-bash-guard', 'acp-paseo-guard'):
             self.assertEqual(os.readlink(self.home / '.local/bin' / launcher), str(self.lib / 'bin' / launcher))
         self.assertEqual(os.readlink(plain_guard), str(self.lib / 'claude_guard'))
         guard_backups = list((self.home / '.agent-tools-backups').glob('claude_guard-*'))
@@ -305,7 +305,7 @@ class InstallScriptTests(unittest.TestCase):
         for launcher in ('agent-wt', 'ci-watch'):
             self.assertFalse((self.home / '.local/bin' / launcher).exists())
             self.assertIn(f'{launcher} not installed (--no-agent-wt).', installed.stdout)
-        for launcher in ('claude-bash-guard', 'acp-bash-guard'):
+        for launcher in ('claude-bash-guard', 'acp-bash-guard', 'acp-paseo-guard'):
             self.assertTrue((self.home / '.local/bin' / launcher).is_symlink())
         self.assertEqual(self.run_install('--no-agent-wt', '--check').returncode, 0)
 

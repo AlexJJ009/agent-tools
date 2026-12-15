@@ -46,4 +46,4 @@ Read the project's agent instructions before anything else: `AGENTS.md` at the r
 - Push the work branch to `origin` before you report, so the work survives the machine.
 - Open no pull request unless your brief asks for one.
 - Report in English: the goal; the commits; for each done-block item, the command, its exit code and the record path or Run ID that shows the result; what you could not verify and why; problems found (fixed, or where recorded); decisions you made. Put long logs in the project's artifact location and link them.
-- If you start an agent, the first line of its brief is `Read /home/alex_mercer/.claude/skills/pstack-poteto-mode/worker.md before anything else.`
+- If you start an agent, the first line of its brief is `Read /home/alex_mercer/.agents/skills/pstack-poteto-mode/worker.md before anything else.`

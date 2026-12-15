@@ -14,6 +14,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = str(ROOT / "bin" / "acp-bash-guard")
+PASEO_GUARD = str(ROOT / "bin" / "acp-paseo-guard")
 
 AREAL_WRAPPER_CONFIG = {
     "project_match": "/demo-areal",
@@ -140,6 +141,206 @@ class EventShapes(unittest.TestCase):
         )
         self.assertEqual(done.returncode, 0)
         self.assertEqual(done.stdout.strip(), "")
+
+
+def paseo_verdict(tool_name, args, extra_argv=()):
+    """Run bin/acp-paseo-guard over the ACP PreToolUse wire format and return ('allow'|'deny', reason)."""
+    event = {
+        "hookEventName": "PreToolUse",
+        "cwd": "/tmp/any-unmanaged-dir",
+        "workspacePaths": ["/tmp/any-unmanaged-dir"],
+        "toolCall": {"id": "t1", "name": tool_name, "args": args},
+    }
+    done = subprocess.run(
+        [PASEO_GUARD, *extra_argv], input=json.dumps(event), capture_output=True, text=True, timeout=30, check=False
+    )
+    assert done.returncode == 0, f"ACP guard must exit 0: {done.stderr}"
+    out = done.stdout.strip()
+    if not out:
+        return "allow", ""
+    payload = json.loads(out)
+    return payload.get("decision"), payload.get("reason", "")
+
+
+class PaseoDispatchGuard(unittest.TestCase):
+    """Machine-wide Gemini -> Paseo model & effort rules (independent of project wrappers)."""
+
+    def test_codex_dispatch_allows_only_gpt_6_3_astra_at_high(self):
+        decision, _ = paseo_verdict(
+            "mcp_paseo_create_agent",
+            {
+                "title": "Implement feature",
+                "provider": "codex/gpt-6.3-astra",
+                "initialPrompt": "do work",
+                "settings": {"modeId": "full-access", "thinkingOptionId": "high"},
+            },
+        )
+        self.assertEqual(decision, "allow")
+        # Stringified settings object (defensive ACP wire coercion) also passes when valid.
+        decision, _ = paseo_verdict(
+            "mcp_paseo_create_agent",
+            {
+                "title": "Implement feature",
+                "provider": "codex/gpt-6.3-astra",
+                "initialPrompt": "do work",
+                "settings": json.dumps({"modeId": "full-access", "thinkingOptionId": "high"}),
+            },
+        )
+        self.assertEqual(decision, "allow")
+
+    def test_codex_dispatch_refuses_wrong_model_or_missing_or_non_high_effort(self):
+        bad_calls = [
+            {"provider": "codex", "settings": {"thinkingOptionId": "high"}},
+            {"provider": "codex/gpt-6.2-sol", "settings": {"thinkingOptionId": "high"}},
+            {"provider": "codex/gpt-6.2-astra", "settings": {"thinkingOptionId": "high"}},
+            {"provider": "codex/gpt-6.3-astra"},
+            {"provider": "codex/gpt-6.3-astra", "settings": {}},
+            {"provider": "codex/gpt-6.3-astra", "settings": {"thinkingOptionId": "medium"}},
+            {"provider": "codex/gpt-6.3-astra", "settings": {"thinkingOptionId": "low"}},
+            {"provider": "codex/gpt-6.3-astra", "settings": {"thinkingOptionId": "xhigh"}},
+            {"provider": "codex/gpt-6.3-astra", "settings": {"thinkingOptionId": "max"}},
+            {"provider": "codex/gpt-6.3-astra", "settings": {"thinkingOptionId": "ultra"}},
+            {"provider": "codex/gpt-6.3-astra", "settings": {"thinkingOptionId": "persistent"}},
+        ]
+        for item in bad_calls:
+            with self.subTest(item=item):
+                decision, reason = paseo_verdict(
+                    "mcp_paseo_create_agent",
+                    {"title": "t", "initialPrompt": "p", **item},
+                )
+                self.assertEqual(decision, "deny")
+                self.assertIn("gpt-6.3-astra", reason)
+
+    def test_antigravity_builtin_and_antigravity_hosted_claude_are_refused(self):
+        for provider in (
+            "antigravity",
+            "antigravity/gemini-4-neon",
+            "antigravity/claude-opus-5-5",
+            "better-paseo-antigravity/claude-opus-5-5",
+            "better-paseo-antigravity/claude-sonnet-5-5",
+        ):
+            with self.subTest(provider=provider):
+                decision, _ = paseo_verdict(
+                    "mcp_paseo_create_agent",
+                    {"title": "t", "provider": provider, "initialPrompt": "p"},
+                )
+                self.assertEqual(decision, "deny")
+
+        for provider in (
+            "better-paseo-antigravity/gemini-4-neon",
+            "better-paseo-antigravity/gemini-4-carbon",
+            "better-paseo-antigravity/gemini-4-hydrogen",
+            "claude/claude-sonnet-5-5",
+        ):
+            with self.subTest(provider=provider):
+                decision, _ = paseo_verdict(
+                    "mcp_paseo_create_agent",
+                    {"title": "t", "provider": provider, "initialPrompt": "p"},
+                )
+                self.assertEqual(decision, "allow")
+
+    def test_update_agent_schedule_swarm_and_cli_bypasses(self):
+        self.assertEqual(
+            paseo_verdict("mcp_paseo_update_agent", {"agentId": "a", "settings": {"model": "gpt-6.2-sol"}})[0],
+            "deny",
+        )
+        self.assertEqual(
+            paseo_verdict(
+                "mcp_paseo_update_agent",
+                {"agentId": "a", "settings": {"model": "gpt-6.3-astra", "thinkingOptionId": "xhigh"}},
+            )[0],
+            "deny",
+        )
+        self.assertEqual(
+            paseo_verdict("mcp_paseo_update_agent", {"agentId": "a", "settings": {"thinkingOptionId": "ultra"}})[0],
+            "deny",
+        )
+        self.assertEqual(
+            paseo_verdict(
+                "mcp_paseo_update_agent",
+                {"agentId": "a", "settings": {"model": "gpt-6.3-astra", "thinkingOptionId": "high"}},
+            )[0],
+            "allow",
+        )
+        self.assertEqual(
+            paseo_verdict("mcp_paseo_create_schedule", {"prompt": "p", "cron": "0 * * * *", "provider": "codex"})[0],
+            "deny",
+        )
+        self.assertEqual(
+            paseo_verdict(
+                "mcp_paseo_create_schedule",
+                {"prompt": "p", "cron": "0 * * * *", "provider": "codex/gpt-6.3-astra"},
+            )[0],
+            "allow",
+        )
+        self.assertEqual(
+            paseo_verdict("swarm", {"action": "add", "name": "w1", "model": "claude-opus-5-5", "brief": "b"})[0],
+            "deny",
+        )
+        self.assertEqual(
+            paseo_verdict("run_command", {"CommandLine": "paseo run --provider codex/gpt-6.3-astra 'hi'"})[0],
+            "deny",
+        )
+        self.assertEqual(
+            paseo_verdict(
+                "run_command",
+                {"CommandLine": "paseo run --provider codex/gpt-6.3-astra --thinking high 'hi'"},
+            )[0],
+            "allow",
+        )
+        self.assertEqual(
+            paseo_verdict(
+                "run_command",
+                {"CommandLine": "paseo run --provider better-paseo-antigravity/claude-opus-5-5 'hi'"},
+            )[0],
+            "deny",
+        )
+        self.assertEqual(
+            paseo_verdict(
+                "run_command",
+                {"CommandLine": "echo \"paseo run --provider codex/gpt-6.2-sol 'mentioned only'\""},
+            )[0],
+            "allow",
+        )
+
+    def test_block_claude_switch_retires_all_claude_dispatch(self):
+        self.assertEqual(
+            paseo_verdict(
+                "mcp_paseo_create_agent",
+                {"title": "t", "provider": "claude/claude-sonnet-5-5", "initialPrompt": "p"},
+                extra_argv=("--block-claude",),
+            )[0],
+            "deny",
+        )
+        self.assertEqual(
+            paseo_verdict(
+                "run_command",
+                {"CommandLine": "paseo run --provider claude/claude-opus-5-5 'hi'"},
+                extra_argv=("--block-claude",),
+            )[0],
+            "deny",
+        )
+        self.assertEqual(
+            paseo_verdict(
+                "run_command",
+                {"CommandLine": "claude -p 'hello'"},
+                extra_argv=("--block-claude",),
+            )[0],
+            "deny",
+        )
+        self.assertEqual(
+            paseo_verdict(
+                "mcp_paseo_create_agent",
+                {
+                    "title": "t",
+                    "provider": "codex/gpt-6.3-astra",
+                    "initialPrompt": "p",
+                    "settings": {"modeId": "full-access", "thinkingOptionId": "high"},
+                },
+                extra_argv=("--block-claude",),
+            )[0],
+            "allow",
+        )
 
 
 if __name__ == "__main__":

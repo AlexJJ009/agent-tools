@@ -23,11 +23,11 @@ Include `--claude-code existing` (or `latest`) to also write
 ```
 
 `install.sh` installs Agent Tools only: a direct symlink from
-`~/.local/lib/agent-tools` to this checkout, the four launchers in
+`~/.local/lib/agent-tools` to this checkout, the five launchers in
 `~/.local/bin/` (`agent-wt`, `ci-watch`, `claude-bash-guard`,
-`acp-bash-guard`), the `~/.local/lib/claude_guard` compatibility symlink, and
-all 20 shipped skills into `~/.agents/skills/` (plus `~/.claude/skills/` when
-`~/.claude` exists or `--claude-code` is enabled, and
+`acp-bash-guard`, `acp-paseo-guard`), the `~/.local/lib/claude_guard`
+compatibility symlink, and all 20 shipped skills into `~/.agents/skills/` (plus
+`~/.claude/skills/` when `~/.claude` exists or `--claude-code` is enabled, and
 `${CODEX_HOME:-~/.codex}/skills/manage-worktrees` when Codex home exists).
 `install.sh` does not modify `cc-switch` or Codex provider configuration
 (`cc-switch` 5.13+ manages its own updates, backups, and common config snippets
@@ -39,7 +39,7 @@ backup behavior, and options.
 
 | Component | Source and entry points | Guide |
 |---|---|---|
-| Stateless Bash guard | `claude_guard/`, `bin/claude-bash-guard`, `bin/acp-bash-guard` | [ADR 0012](docs/decisions/0012-retire-workflow-runtime.md) |
+| Stateless PreToolUse guards | `claude_guard/`, `bin/claude-bash-guard`, `bin/acp-bash-guard`, `bin/acp-paseo-guard` | [ADR 0012](docs/decisions/0012-retire-workflow-runtime.md) |
 | `pstack-*` skills (13) | `skills/pstack-*/` | [Installation](docs/INSTALLATION.md) |
 | Learning and writing skills (6) | `skills/{academic-writing,teaching-reconstruction,retrieval-practice,teaching-dag-builder,learning-artifact-compiler,task-routing}/`, `shared/writing/` | [Learning skills](docs/LEARNING_WORKFLOW.md) |
 | Managed worktrees | `bin/agent-wt`, `skills/manage-worktrees/` | [Worktrees](docs/GIT_WORKTREE_AND_AGENT_WT_GUIDE.md) |

@@ -19,10 +19,10 @@ Use `docs/README.md` for current system docs and decisions.
   proxy configuration, a Codex proxy wrapper, or `cc-switch` database/config
   mutation scripts.
 
-- Keep Agent Tools hooks stateless (ADR 0012). The PreToolUse Bash guard
-  (`claude_guard/`, `bin/claude-bash-guard`, `bin/acp-bash-guard`) holds no
-  global project list or database; project rules live declaratively in each
-  project's `.claude/hooks/bash_guard.py`.
+- Keep Agent Tools hooks stateless (ADR 0012). The PreToolUse guards
+  (`claude_guard/`, `bin/claude-bash-guard`, `bin/acp-bash-guard`,
+  `bin/acp-paseo-guard`) hold no global project list or database; project Bash
+  rules live declaratively in each project's `.claude/hooks/bash_guard.py`.
 
 - All 20 shipped skills (13 `pstack-*`, `manage-worktrees`, and 6 learning and
   writing skills) are symlinked from `~/.local/lib/agent-tools/skills/` by

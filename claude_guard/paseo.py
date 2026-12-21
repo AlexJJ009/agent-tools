@@ -88,16 +88,15 @@ def _check_target(
             f"built-in provider `antigravity` is disabled (got `{provider}`): "
             "use `better-paseo-antigravity/gemini-4-*` instead"
         )
-    if prov in ANTIGRAVITY_PROVIDERS and _is_claude_name(resolved_model):
-        reasons.append(
-            f"Antigravity-hosted Claude model `{provider}` is forbidden: "
-            "use `better-paseo-antigravity/gemini-4-*` (or `claude/*` while the Claude subscription is active)"
-        )
-
     if block_claude and (prov == "claude" or _is_claude_name(resolved_model)):
         reasons.append(
             f"Claude models are retired (`--block-claude` active; got `{provider or resolved_model}`): "
             f"use `better-paseo-antigravity/gemini-4-*` or `codex/{SOLE_GPT_MODEL}` (`thinkingOptionId: {REQUIRED_GPT_EFFORT!r}`)"
+        )
+    elif prov in ANTIGRAVITY_PROVIDERS and _is_claude_name(resolved_model):
+        reasons.append(
+            f"Antigravity-hosted Claude model `{provider}` is forbidden: "
+            "use `better-paseo-antigravity/gemini-4-*`"
         )
 
     is_codex = prov == "codex" or (not prov and _is_gpt_model_name(resolved_model))

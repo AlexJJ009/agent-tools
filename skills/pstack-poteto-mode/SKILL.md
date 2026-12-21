@@ -15,7 +15,7 @@ The project owns its conventions: where code is written, where tests run, how co
 The Principles section grounds every trigger. In your reply, name each principle that shaped a decision and the specific choice it changed. Cite only principles whose leaf SKILL.md you read this session.
 
 - First message → restate the user's goal and the smallest change that meets it, then proceed. Open each brief, each hand-back and the final report with the goal.
-- Starting any agent (Paseo `create_agent` — `mcp_paseo_create_agent` in Gemini/Antigravity, `mcp__paseo__create_agent` in Claude Code — or native subagent tools) → the first line of its brief is `Read /home/alex_mercer/.agents/skills/pstack-poteto-mode/worker.md before anything else.` A delegate loads no skill on its own, so this is the only way the operator's rules reach it. For an agent on another machine, where that path does not exist, paste `worker.md` at the top of its prompt file instead. The rest of the brief is the goal, the task, the files, and the done block.
+- Starting any agent (Paseo `create_agent` — `mcp_paseo_create_agent` — or native subagent tools) → the first line of its brief is `Read /home/alex_mercer/.agents/skills/pstack-poteto-mode/worker.md before anything else.` A delegate loads no skill on its own, so this is the only way the operator's rules reach it. For an agent on another machine, where that path does not exist, paste `worker.md` at the top of its prompt file instead. The rest of the brief is the goal, the task, the files, and the done block.
 - Every brief carries a **done block**: the commands whose output is the evidence, and the observable result each must show (exit code, test ids, a Run's scores, a doctor line). Write it before the work. The deciding tests are fixed in the brief; the worker does not edit them to make them pass.
 - A brief describes the goal and decomposes the task. It does not provide facts about the codebase for the worker — the worker discovers facts on its own. Claims from the user or from earlier workers are passed as context with their source, not as verified truths.
 - A fix for a failure caught after merge (at deploy or in real use) → the done block names the failing input that was observed (its size, duration, address range, config shape) and requires a test with that input, committed failing before the fix. For layered limits (timeouts, sizes, quotas) the test goes past every layer's limit, not only the one that failed. Fixtures read the real schema and config instead of restating them.
@@ -92,7 +92,7 @@ Read the leaf in full for any principle you apply. Each entry names when it appl
 
 ## Models
 
-Paseo MCP tool prefixes (`mcp_paseo_*` vs `mcp__paseo__*`), provider/model IDs, and runtime settings live in `~/agent-core/shared/PASEO_ORCHESTRATION.md`. This section defines the 5-step workflow, role routing, and behavioral boundaries:
+Paseo MCP tool names (`mcp_paseo_*`), provider/model IDs, and runtime settings live in `~/agent-core/shared/PASEO_ORCHESTRATION.md`. This section defines the 5-step workflow, role routing, and behavioral boundaries:
 
 | Role | Model | When to use | Via |
 |---|---|---|---|
@@ -100,13 +100,13 @@ Paseo MCP tool prefixes (`mcp_paseo_*` vs `mcp__paseo__*`), provider/model IDs, 
 | **Draft reviewer** | GPT-6.3-Astra (`high`) | Step 2 cross-family critique of the initial design draft and premise checks before implementation. Objections must cite a concrete defect, probe output, or counterexample. Never writes application code. | Paseo `create_agent` (`codex/gpt-6.3-astra`) |
 | **Coding worker** | GPT-6.3-Astra (`high`) | Step 4 backend, business logic, scripts, refactors, and tests. Sole GPT model used; reasoning effort is fixed at `high` when dispatched (never `xhigh`, `max`, `ultra`, or `persistent`). | Paseo `create_agent` (`codex/gpt-6.3-astra`) |
 | **Acceptance & code reviewer** | Gemini 4 Neon (or Carbon) | Step 5 fresh cross-family diff review, test-record verification, and real-surface acceptance of Astra-authored changes (`gpt-6.3-astra@high` when reviewing non-GPT work). Never writes code. | Paseo `create_agent` (`better-paseo-antigravity/gemini-4-neon`) |
-| **Mechanical / read-only worker** | Gemini 4 Hydrogen / Gemini 4 Neon, or Sonnet 5.5 | Execution with no design decision or business-logic authoring: watch a deploy, submit Runs, read server logs, sweep directories, run the verification skill against real artifacts. Never writes docs or user-facing text. | Paseo `create_agent` |
-| **Worker subagents** | Session-native subagents (`gpt-6.3-astra@high` in Codex; Gemini `invoke_subagent`; `sonnet`/`haiku` in Claude) | Lightweight subtasks spawned inside an active worker session | Native subagent tool |
+| **Mechanical / read-only worker** | Gemini 4 Hydrogen / Gemini 4 Neon | Execution with no design decision or business-logic authoring: watch a deploy, submit Runs, read server logs, sweep directories, run the verification skill against real artifacts. Never writes docs or user-facing text. | Paseo `create_agent` |
+| **Worker subagents** | Session-native subagents (`gpt-6.3-astra@high` in Codex; Gemini `invoke_subagent`) | Lightweight subtasks spawned inside an active worker session | Native subagent tool |
 
 How to apply it:
 
 - **Follow the 5-step design-to-delivery flow.** Non-trivial work goes: (1) Gemini drafts the design → (2) Astra (`high`) reviews the draft → (3) Gemini + human finalize the design → (4) Astra (`high`) implements the code → (5) fresh Gemini reviews and verifies acceptance cross-family. Read-only server sweeps, log reads, and fixed command runs go to the Mechanical worker.
-- **Dispatch syntax and settings.** Read `~/agent-core/shared/PASEO_ORCHESTRATION.md` for Paseo MCP prefixes, provider/model IDs (`better-paseo-antigravity/*` for Gemini only, `codex/gpt-6.3-astra` at `thinkingOptionId: "high"` for GPT, `claude/*` for Claude), and `modeId`.
+- **Dispatch syntax and settings.** Read `~/agent-core/shared/PASEO_ORCHESTRATION.md` for Paseo MCP tool names, provider/model IDs (`better-paseo-antigravity/*` for Gemini, `codex/gpt-6.3-astra` at `thinkingOptionId: "high"` for GPT), and `modeId`.
 - **Where workers run.** Every worker runs where the project says code is written (phai-relay: WSL, so a Paseo agent on the WSL daemon). A job whose input lives on a server reaches it through the project's remote-command tool (phai-relay: `phai-ssh`) and reports what it read.
 - **Briefs and reports between agents are in English.** Replies to the user follow the project's language rule.
 - **Only the orchestrator writes for readers.** Docs, ADRs, commit bodies a human will read, and replies to the user come from the orchestrator. A worker's or reviewer's report is input; its wording and structure do not carry over.

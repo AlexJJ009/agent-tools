@@ -20,7 +20,7 @@ Before writing code, trace every system the change touches, then sketch two diff
 4. **Split into units.** Each unit ends in a state you can check (**principle-sequence-verifiable-units**). For each unit write:
    - the files and the behavior at each boundary;
    - the done block: the commands and the observable result that decide it, with the deciding tests named before work starts;
-   - the owner per the Models table in **pstack-poteto-mode**: `codex/gpt-6.3-astra` (`high`) for coding and test implementation, Mechanical worker (`gemini-4-hydrogen` / `gemini-4-neon` or `claude-sonnet-5-5`) for read-only sweeps or fixed command verification;
+   - the owner per the Models table in **pstack-poteto-mode**: `codex/gpt-6.3-astra` (`high`) for coding and test implementation, Mechanical worker (`gemini-4-hydrogen` / `gemini-4-neon`) for read-only sweeps or fixed command verification;
    - what it depends on.
 5. **Order the units.** Mark which run serially (shared scaffolding, a subtraction before a reshape, the failing test before the fix) and which run in parallel (disjoint files, one branch and one job each). Two parallel units that must edit the same file, registry or version declaration are not parallel: serialize them, or change the shape so they no longer share it (**principle-separate-before-serializing-shared-state**).
 6. **Stay in the loop.** As units come back, check each against the chosen shape. A unit that had to work around the shape is a signal to revisit step 3, not to patch on.

@@ -52,7 +52,7 @@ The log is a working artifact. Keep it at `decisions.tsv` in the work's artifact
 
 ## Audit the log against the transcript
 
-At the end of the run, before handing back, check that the log told the truth. Read this run's own record: for a Paseo worker, its timeline (`paseo logs <id>`); for Codex, this workspace's session rollout under `${CODEX_HOME:-~/.codex}/sessions/` or `archived_sessions/`; for Gemini / Antigravity, this conversation's `transcript.jsonl`; for Claude Code, the session transcript under `~/.claude/projects/<workspace-slug>/` (this workspace's folder only, never a glob across projects). Walk this run's rows against what actually happened. Each stretch of them begins at one of this run's `start` rows, or at the first row if this run created the log, and ends at the next `start` row of another run.
+At the end of the run, before handing back, check that the log told the truth. Read this run's own record: for a Paseo worker, its timeline (`paseo logs <id>`); for Codex, this workspace's session rollout under `${CODEX_HOME:-~/.codex}/sessions/` or `archived_sessions/`; for Gemini / Antigravity, this conversation's `transcript.jsonl`. Walk this run's rows against what actually happened. Each stretch of them begins at one of this run's `start` rows, or at the first row if this run created the log, and ends at the next `start` row of another run.
 
 - Check that every row maps to a real decision or action.
 - Check that each row's evidence resolves and shows what the row claims.
@@ -62,7 +62,7 @@ Correct the log, not the story. The audit never edits or removes a row, even an 
 
 ## Cross-model review of the trail
 
-Before handing back, have a model from another vendor than the one that did the work read the trail and the run's record: a fresh Gemini 4 Neon worker when `codex/gpt-6.3-astra` did the work, or `codex/gpt-6.3-astra` (`high`) when Gemini (or Claude) did. Self-review is not a substitute. The reviewer flags what the user should pay attention to; it does not redo the work.
+Before handing back, have a model from another vendor than the one that did the work read the trail and the run's record: a fresh Gemini 4 Neon worker when `codex/gpt-6.3-astra` did the work, or `codex/gpt-6.3-astra` (`high`) when Gemini did. Self-review is not a substitute. The reviewer flags what the user should pay attention to; it does not redo the work.
 
 - Decisions logged with weak or absent evidence.
 - Verification steps skipped, or claimed without proof in the record.

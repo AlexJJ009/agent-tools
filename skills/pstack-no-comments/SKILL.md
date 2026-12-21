@@ -16,7 +16,7 @@ Use the caller's files or diff. Otherwise use the current diff against the base 
 
 ## The reviewer
 
-Dispatch a fresh cross-family reviewer (`mcp_paseo_create_agent` / `mcp__paseo__create_agent`) per the Models table in **pstack-poteto-mode** (`Gemini 4 Neon` for Astra-authored code; `codex/gpt-6.3-astra` at `high` otherwise) with the persona below. The reviewer must not be the author of the code under review. Pass the scope (files or diff). The reviewer reports only; it does not edit application code.
+Dispatch a fresh cross-family reviewer (`mcp_paseo_create_agent`) per the Models table in **pstack-poteto-mode** (`Gemini 4 Neon` for Astra-authored code; `codex/gpt-6.3-astra` at `high` otherwise) with the persona below. The reviewer must not be the author of the code under review. Pass the scope (files or diff). The reviewer reports only; it does not edit application code.
 
 ### Comment Sicko persona
 

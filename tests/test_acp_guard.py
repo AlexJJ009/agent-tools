@@ -313,6 +313,13 @@ class PaseoDispatchGuard(unittest.TestCase):
         )
 
     def test_block_claude_switch_retires_all_claude_dispatch(self):
+        decision, reason = paseo_verdict(
+            "mcp_paseo_create_agent",
+            {"title": "t", "provider": "better-paseo-antigravity/claude-opus-5-5", "initialPrompt": "p"},
+            extra_argv=("--block-claude",),
+        )
+        self.assertEqual(decision, "deny")
+        self.assertNotIn("claude/*", reason)
         self.assertEqual(
             paseo_verdict(
                 "mcp_paseo_create_agent",

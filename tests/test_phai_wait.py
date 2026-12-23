@@ -60,8 +60,27 @@ def release(url, **kw):
 subprocess.check_output = status
 subprocess.run = unit
 urllib.request.urlopen = release
+if "transport" in step:
+    with (root / step["transport"]).open("ab") as stream:
+        stream.write(b"progress")
+if "runner" in step:
+    proc = root / "99999999"
+    proc.mkdir(exist_ok=True)
+    argv = ["/venv/bin/phai-admin", "suite-runner", "--commit", "0e68b40a", *step["runner"]]
+    (proc / "cmdline").write_bytes(os.fsencode("\0".join(argv) + "\0"))
+    original_resolve = Path.resolve
+    def resolve(path, *args, **kwargs):
+        if path.is_relative_to(proc / "cwd"):
+            if "cwd" in step:
+                return original_resolve(root / path.relative_to(proc / "cwd"))
+            raise PermissionError("root-owned cwd")
+        return original_resolve(path, *args, **kwargs)
+    Path.resolve = resolve
+
 original_glob = Path.glob
 def glob(path, pattern):
+    if path == Path("/proc") and "runner" in step:
+        return [proc]
     if path.name == "phai-cpu-deploy":
         path = root
     return original_glob(path, pattern)
@@ -70,7 +89,7 @@ if step.get("self_match"):
     original_read_bytes = Path.read_bytes
     def read_bytes(path):
         if path.name == "cmdline" and path.parent.name in {str(os.getpid()), str(os.getppid())}:
-            return b"deploy.sh\0suite_runner\0" + os.fsencode(root) + b"\0"
+            return b"deploy.sh\0suite_runner\0--output\0" + os.fsencode(root) + b"\0"
         return original_read_bytes(path)
     Path.read_bytes = read_bytes
 exec(sys.stdin.read())
@@ -243,6 +262,32 @@ class Waiter(unittest.TestCase):
         self.assertIn(
             "UNIT-FAILED Result=exit-code ExecMainStatus=3", self.wait("unit", "test", self.log, steps=[failed])
         )
+
+    def test_suite_root_runner_with_inaccessible_cwd(self):
+        directory = self.root / "suite-x"
+        directory.mkdir()
+        (directory / "suite.json").write_text(
+            '{"completed":false,"status":"unfinished","error":"host evidence not received"}'
+        )
+        for args in (["--output", str(directory)], [f"--output={directory}"], ["--output", directory.name]):
+            with self.subTest(args=args):
+                self.wait("--stall", "1", "suite", directory, steps=[{"runner": args}], code=4)
+        for suffix in ("other/suite-x", "x"):
+            step = {"runner": ["--output", suffix]}
+            self.assertIn("OUTCOME=unfinished", self.wait("suite", directory, steps=[step]))
+        unrelated = {"runner": ["--source", str(directory), "--output=other"], "cwd": True}
+        self.assertIn("OUTCOME=unfinished", self.wait("suite", directory, steps=[unrelated]))
+
+    def test_suite_transport_liveness_and_progress(self):
+        (self.root / "suite.json").write_text(
+            '{"completed":false,"status":"unfinished","error":"host evidence not received"}'
+        )
+        (self.root / "transport.tar").touch()
+        steps = [{}, {"transport": "transport.tar"}, {"transport": "transport.txt"}, {}]
+        self.wait("--stall", "1", "suite", self.root, steps=steps, code=4)
+        self.assertEqual(len(self.calls), len(steps))
+        (self.root / "transport.tar").unlink()
+        self.assertIn("OUTCOME=unfinished", self.wait("suite", self.root))
 
     def test_suite_liveness_and_outcomes(self):
         record = self.root / "suite.json"

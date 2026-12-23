@@ -40,6 +40,13 @@ if "append" in step:
         f.write(step["append"])
 if "receipt" in step:
     (root / "a log.rc").write_text(step["receipt"])
+if "denied" in step:
+    original_open = Path.open
+    def guarded_open(path, *args, **kwargs):
+        if path == root / step["denied"]:
+            raise PermissionError("Permission denied")
+        return original_open(path, *args, **kwargs)
+    Path.open = guarded_open
 
 def status(argv):
     assert argv[:-1] == ["/usr/local/bin/phai", "--json", "status"]
@@ -179,6 +186,22 @@ class Waiter(unittest.TestCase):
         self.wait("--max", "61", "--every", "90", "job", self.log, code=3)
         self.assertEqual(self.calls[0][1], "60")
         self.assertEqual(self.clock.now, 61)
+
+    def test_unreadable_job_evidence(self):
+        for name in ("a log.rc", "a log"):
+            with self.subTest(name=name):
+                step = {"write": "finished", "receipt": "0", "denied": name}
+                out = self.wait("job", self.log, steps=[step], code=2)
+                self.assertEqual(len(self.calls), 8)
+                self.assertEqual(out.strip(), f"cannot read {self.root / name}: Permission denied")
+
+    def test_timeout_after_ssh_exits_before_killpg(self):
+        with patch("subprocess.Popen") as spawn, patch("os.killpg", side_effect=ProcessLookupError) as kill:
+            child = spawn.return_value.__enter__.return_value
+            child.communicate.side_effect = subprocess.TimeoutExpired("phai-ssh-cpu", 15)
+            out = self.wait("job", self.log, code=3)
+            kill.assert_called_once()
+            self.assertIn("timeout after 15s", out)
 
     def test_real_deadline_interrupts_unresponsive_wrapper(self):
         (self.root / "phai-ssh-cpu").write_text("#!/bin/sh\nexec sleep 20\n")

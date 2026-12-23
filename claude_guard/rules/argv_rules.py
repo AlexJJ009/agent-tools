@@ -35,6 +35,22 @@ _SYSTEMD_VALUES = {
 }
 
 
+def _host(word, *, require_colon=False):
+    match = re.match(r"(?:[^/@:]+@)?(\[[^]]+\]|[^/:]+)(:|$)", word)
+    if match and (not require_colon or match[2]):
+        yield match[1].strip("[]").rstrip(".").lower()
+
+
+def _jump_hosts(flag, value):
+    if flag == "o":
+        option = re.match(r"\s*ProxyJump(?:\s*=\s*|\s+)(.+)", value, re.I)
+        if not option:
+            return
+        value = option[1]
+    for hop in value.split(","):
+        yield from _host(hop.strip())
+
+
 def _hosts(name, args):
     words = iter(args)
     for word in words:
@@ -45,16 +61,15 @@ def _hosts(name, args):
             break
         for idx, flag in enumerate(word[1:], 1):
             if flag in _VALUE_FLAGS[name]:
-                if idx == len(word) - 1:
-                    next(words, None)
+                value = word[idx + 1:] or next(words, "")
+                if flag in "Jo":
+                    yield from _jump_hosts(flag, value)
                 break
     for word in words:
         uri = word.startswith(name + "://")
         if uri:
             word = word.split("://", 1)[1].split("/", 1)[0]
-        match = re.match(r"(?:[^/@:]+@)?(\[[^]]+\]|[^/:]+)(:|$)", word)
-        if match and (name == "ssh" or uri or match[2]):
-            yield match[1].strip("[]").rstrip(".").lower()
+        yield from _host(word, require_colon=name == "scp" and not uri)
         if name == "ssh":
             break
 

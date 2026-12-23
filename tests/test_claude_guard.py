@@ -979,6 +979,24 @@ class ArgvPolicy(unittest.TestCase):
         self.assertFalse(reasons("phai-wait job x", {"timeout": {"wait_deadlines": 0}}))
         self.assertTrue(reasons("other-wait job x", {"timeout": {"wait_deadlines": {"other-wait": 500}}}))
 
+    def test_proxy_jump_hosts(self):
+        for cmd in (
+            "ssh -J phai-ailab example.org",
+            "ssh -vJother,user@phai-ailab:22 example.org",
+            "scp -J user@[10.0.0.2]:22 local example.org:file",
+            "scp -o ProxyJump=phai-ailab example.org:file .",
+            "ssh -oproxyjump=other,USER@EXAMPLE.NET:2222 example.org",
+            'ssh -o "ProxyJump phai-ailab" example.org',
+            "ssh -J other phai-ailab",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(reasons(cmd, self.config, run_in_background=True), ["raw"])
+        for cmd in (
+            "ssh -J other example.org", "scp -o ProxyJump=other local example.org:file",
+            "ssh -o User=phai-ailab example.org", "ssh example.org echo -J phai-ailab",
+        ):
+            self.assertFalse(reasons(cmd, self.config), cmd)
+
     def test_hard_rules(self):
         for cmd, message in (
             ('scp "lgx@phai-labs-cpu:/a b" .', "raw"),

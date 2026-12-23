@@ -12,11 +12,13 @@ Config (`config["timeout"]`):
                        (e.g. `{"phai-ssh": 100, "areal-ssh": 100, "dj-ssh": 100}`); each matches
                        `<name>(?:-[a-z0-9]+)*\b` with optional `--deadline N` (0 disables implicit limit
                        while explicit `--deadline N` is still checked)
+  wait_deadlines     - exact waiter basenames and default seconds (0 disables waiter checks)
   phai_ssh_deadline  - shorthand for `ssh_deadlines={"phai-ssh": N}` (default 100 when neither is set)
 """
 
 import re
 
+from .command_rules import invocations
 from ..parse import executable_text, seconds, strip_comments, without_data_strings
 
 DEFAULT_FOREGROUND_LIMIT = 300  # seconds
@@ -78,6 +80,20 @@ def _options(config):
     )
 
 
+def _wait_limit(args, default):
+    limit = default
+    arguments = iter(args)
+    for token in arguments:
+        flag, equals, value = token.partition("=")
+        if flag not in {"--on", "--every", "--max", "--stall", "--fail-on"}:
+            break  # kind and its opaque arguments
+        if not equals:
+            value = next(arguments, "")
+        if flag == "--max":
+            limit = float(value) if re.fullmatch(r"[0-9]+", value) else default
+    return limit
+
+
 def foreground_need(command, config):
     """Longest run the command allows itself: inner `timeout`s, ssh wrapper deadlines, `for` retry loops."""
     _, _, ssh_deadlines = _options(config)
@@ -91,7 +107,12 @@ def foreground_need(command, config):
         if default_secs and bare_re.search(outer):
             limits.append((str(default_secs), ""))
     need = max((seconds(v, u) for v, u in limits), default=0)
-    if _outer_limit_pattern(ssh_deadlines).match(outer):  # an outer limit bounds any loop inside
+    waiters = (config.get("timeout") or {}).get("wait_deadlines", {"phai-wait": 14400, "areal-wait": 14400}) or {}
+    if waiters:
+        for name, args in invocations(exec_cmd):
+            if name in waiters:
+                need = max(need, _wait_limit(args, waiters[name]))
+    if _outer_limit_pattern(ssh_deadlines.keys() | waiters.keys()).match(outer):  # an outer limit bounds any loop inside
         return need
     for items, body in _FOR_LOOP.findall(scanned):
         count = re.search(r"\$\(seq\s+(?:\d+\s+)?(\d+)\)", items)
@@ -121,7 +142,7 @@ def check(text, config, tool_input=None):
     need = foreground_need(text, config) + MARGIN
     if need > foreground_limit:
         found.append(
-            f"foreground command can run {need - MARGIN:g}s (inner timeout, ssh wrapper deadline or retry loop) > "
+            f"foreground command can run {need - MARGIN:g}s (inner timeout, ssh/wait deadline or retry loop) > "
             f"{foreground_limit - MARGIN}s: lower it or run_in_background"
         )
     if (tool_input.get("timeout") or 0) > foreground_limit * 1000:

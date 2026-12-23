@@ -76,13 +76,13 @@ def write_wrapper(repo: Path, config: dict) -> Path:
     return repo
 
 
-def verdict(cwd, command, tool="run_command"):
+def verdict(cwd, command, tool="run_command", **extra):
     """What the guard actually writes on stdout, reduced to 'deny' or 'allow'."""
     event = {
         "hookEventName": "PreToolUse",
         "cwd": str(cwd),
         "workspacePaths": [str(cwd)],
-        "toolCall": {"id": "t", "name": tool, "args": {"CommandLine": command}},
+        "toolCall": {"id": "t", "name": tool, "args": {"CommandLine": command, **extra}},
     }
     done = subprocess.run(
         [GUARD], input=json.dumps(event), capture_output=True, text=True, timeout=30, check=False
@@ -103,6 +103,15 @@ class FixtureCheckouts(unittest.TestCase):
         self.phai = write_wrapper(self.root / "demo-phai", PHAI_WRAPPER_CONFIG)
         self.outside = self.root / "unmanaged"
         self.outside.mkdir()
+
+    def test_waiter_foreground_boundary(self):
+        cmd = "phai-wait --on cpu unit demo log"
+        for extra, decision in (
+            ({}, "deny"), ({"WaitMsBeforeAsync": "501"}, "deny"),
+            ({"WaitMsBeforeAsync": "500"}, "allow"), ({"IsDaemon": True}, "allow"),
+        ):
+            self.assertEqual(verdict(self.phai, cmd, **extra), decision)
+        self.assertEqual(verdict(self.phai, "phai-wait --max 60 job x"), "allow")
 
     def test_the_wrappers_own_refusals_reach_the_wire_as_deny(self):
         for command in AREAL_REFUSED:

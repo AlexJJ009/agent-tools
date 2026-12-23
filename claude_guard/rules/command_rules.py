@@ -32,7 +32,7 @@ from ..parse import (
     SSH_VALUE_FLAGS,
     _REDIRECT,
     _owning_segment,
-    command_word,
+    command_index,
     executable_text,
     reads_stdin_from_ssh,
     strip_comments,
@@ -135,13 +135,13 @@ def _segment_ssh_info(segment):
             skip = word[-1] in "<>"
             continue
         kept.append(word)
-    cmd = command_word(kept)
-    if not cmd:
+    pos = command_index(kept)
+    if pos == len(kept):
         return False, False
-    base = cmd.rsplit("/", 1)[-1]
+    base = kept[pos].rsplit("/", 1)[-1]
     if not SSH.fullmatch(base):
         return False, False
-    idx = kept.index(cmd) + 1
+    idx = pos + 1
     skip_next = False
     positional = []
     for tok in kept[idx:]:
@@ -258,7 +258,7 @@ def _split_segments(text):
                     segments.append(seg)
                 buf.clear()
                 i += 2
-            elif ch in ";|\n`":
+            elif ch in ";|()\n`":
                 seg = "".join(buf).strip()
                 if seg:
                     segments.append(seg)
@@ -381,7 +381,9 @@ def _analyze_segment(segment):
             continue
         non_redir.append((idx, word))
 
-    cmd = command_word([w.text for _, w in non_redir])
+    tokens = [w.text for _, w in non_redir]
+    cmd_pos = command_index(tokens)
+    cmd = tokens[cmd_pos] if cmd_pos < len(tokens) else ""
     base = cmd.rsplit("/", 1)[-1] if cmd else ""
     is_ssh = bool(base and SSH.fullmatch(base))
     is_bare_ssh = base == "ssh"
@@ -392,6 +394,7 @@ def _analyze_segment(segment):
             "words": words,
             "non_redir": non_redir,
             "cmd": cmd,
+            "args": tokens[cmd_pos + 1:],
             "is_ssh": False,
             "surface": surface,
             "remote_cmd": "",
@@ -399,13 +402,6 @@ def _analyze_segment(segment):
             "stdin_files": stdin_files,
             "here_strings": here_strings,
         }
-
-    # Locate the SSH command word in `non_redir` and split its options from its remote positional args.
-    cmd_pos = 0
-    for pos, (_, word) in enumerate(non_redir):
-        if word.text == cmd:
-            cmd_pos = pos
-            break
 
     option_indices = set()
     remote_positional = []
@@ -451,6 +447,7 @@ def _analyze_segment(segment):
         "words": words,
         "non_redir": non_redir,
         "cmd": cmd,
+        "args": tokens[cmd_pos + 1:],
         "is_ssh": True,
         "surface": surface,
         "remote_cmd": remote_cmd,
@@ -467,11 +464,11 @@ def _shell_c_embedded(info):
         return []
     embedded = []
     take_next = False
-    for _, word in info["non_redir"]:
+    for word in info["args"]:
         if take_next:
-            embedded.append(word.text)
-            take_next = False
-        elif _SHELL_C_FLAG.match(word.text):
+            embedded.append(word)
+            break
+        elif _SHELL_C_FLAG.match(word):
             take_next = True
     return embedded
 
@@ -534,6 +531,24 @@ def remote_payloads(command, target_re, *, negate=False, _depth=0):
             for inner in _shell_c_embedded(info):
                 payloads.extend(remote_payloads(inner, target_re, negate=negate, _depth=_depth + 1))
     return payloads
+
+
+def invocations(command, _depth=0):
+    """Executable basenames and unquoted arguments, including shell and SSH payloads."""
+    heredocs = {}
+    prepared = _prepare_for_remote(command.replace("\\\n", ""), heredocs)
+    for segment in _split_segments(prepared):
+        info = _analyze_segment(segment)
+        cmd = info["cmd"]
+        if not cmd:
+            continue
+        yield cmd.rsplit("/", 1)[-1], info["args"]
+        if _depth >= _MAX_EMBEDDED_DEPTH:
+            continue
+        nested = _shell_c_embedded(info)
+        nested.extend(_extract_segment_remote_payloads(info, SSH, heredocs))
+        for inner in nested:
+            yield from invocations(inner, _depth + 1)
 
 
 def check(command, config):

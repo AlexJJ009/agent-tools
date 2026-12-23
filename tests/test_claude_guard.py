@@ -865,6 +865,18 @@ class CodexBashGuardAndSessionContext(unittest.TestCase):
             env=env,
         )
 
+    def test_codex_waiter_background_signals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, _ = make_project(Path(tmp), worktree=True)
+            for extra, expected in (
+                ({}, 2), ({"yield_time_ms": 501}, 2), ({"yield_time_ms": 500}, 0),
+                ({"run_in_background": True}, 0), ({"yield_time_ms": 1, "run_in_background": False}, 2),
+            ):
+                result = self._run({"cwd": str(repo), "tool_name": "exec_command",
+                                    "tool_input": {"cmd": ["phai-wait", "job", "log"], **extra}})
+                self.assertEqual(result.returncode, expected, (extra, result.stderr))
+                self.assertEqual(result.stdout, "")
+
     def test_pretooluse_enforces_project_rules_from_checkout_and_worktree_without_updated_input(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -940,6 +952,63 @@ class CodexBashGuardAndSessionContext(unittest.TestCase):
         )
         self.assertEqual(empty.returncode, 0)
         self.assertEqual(empty.stdout.strip(), "")
+
+
+class ArgvPolicy(unittest.TestCase):
+    config = {
+        "raw_ssh": {"hosts": ["phai-*", "example.net", "10.0.0.2"], "error": "raw"},
+        "systemd_run": {"block_wait": True, "error": "blocking"},
+    }
+
+    def test_waiter_limits(self):
+        for cmd, expected in (
+            ("phai-wait --on cpu job x", 14400),
+            ("areal-wait --every 1 job x --max 60", 14400),
+            ("env A=x /bin/phai-wait --on cpu --stall 2 --fail-on '--max 2' --max '60' job x", 60),
+            ('bash -lc "phai-wait --max=290 job x"', 290),
+            ('phai-wait --max="60" job x && phai-wait --max 291 job x', 291),
+            ("phai-wait --max 30 job x --max 999", 30),
+            ("echo phai-wait job x # phai-wait", 0),
+            ("cat <<'EOF'\nphai-wait job x\nEOF", 0),
+            ("bash -s <<'EOF'\nphai-wait job x\nEOF", 14400),
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(timeout_rule.foreground_need(cmd, {}), expected)
+                self.assertEqual(bool(reasons(cmd)), expected > 290)
+                self.assertFalse(reasons(cmd, run_in_background=True))
+        self.assertFalse(reasons("phai-wait job x", {"timeout": {"wait_deadlines": 0}}))
+        self.assertTrue(reasons("other-wait job x", {"timeout": {"wait_deadlines": {"other-wait": 500}}}))
+
+    def test_hard_rules(self):
+        for cmd, message in (
+            ('scp "lgx@phai-labs-cpu:/a b" .', "raw"),
+            ('scp -rP 22 file "user@[10.0.0.2]:dir with spaces"', "raw"),
+            ("ssh -vo 'BatchMode=yes' -p22 -- user@EXAMPLE.NET", "raw"),
+            ("sudo -u ssh ssh phai-x", "raw"),
+            ("sudo -u bob /usr/bin/ssh -i 'a key' [phai-a]", "raw"),
+            ("bash -c 'ssh phai-x true'", "raw"),
+            ("phai-ssh-cpu 'bash -s' <<'EOF'\nsystemd-run -GP x\nEOF", "blocking"),
+            ("""phai-ssh-cpu 'systemd-run "--wait" x'""", "blocking"),
+            ("systemd-run --unit name --property A=B -Gt x", "blocking"),
+            ("systemd-run -u name --pipe x", "blocking"),
+            ("systemd-run --pty x", "blocking"),
+            ("systemd-run -P x", "blocking"),
+            ("systemd-run -t x", "blocking"),
+        ):
+            for bg in (True, False):
+                with self.subTest(cmd=cmd, bg=bg):
+                    self.assertEqual(reasons(cmd, self.config, run_in_background=bg), [message])
+
+    def test_data_and_unrelated_commands(self):
+        for cmd in (
+            "ssh -i phai-x other echo phai-x", "scp -P 22 phai-x local", "scp ./phai-x:file .",
+            "git clone ssh://phai-x/repo", "git push phai-x branch", "git fetch phai-x",
+            "ssh-add phai-x", "ssh-keygen -F phai-x", "echo ssh phai-x", "# ssh phai-x",
+            "cat <<'EOF'\nssh phai-x\nEOF", "phai-ssh 'cat > foo' <<'EOF'\nsystemd-run --wait x\nEOF",
+            "systemd-run --collect echo --wait", "systemd-run -- --pipe", "systemd-run -pType=test echo -t",
+            "phai-ssh-cpu 'systemd-run --collect --unit=x echo -P'", "echo systemd-run --wait",
+        ):
+            self.assertFalse(reasons(cmd, self.config), cmd)
 
 
 if __name__ == "__main__":

@@ -137,6 +137,12 @@ def _owning_segment(text):
 
 def command_word(words):
     """The invoked command token after leading shell keywords, VAR=val assignments, and prefix wrappers."""
+    index = command_index(words)
+    return words[index] if index < len(words) else ""
+
+
+def command_index(words):
+    """Use the token position, since a wrapper option value can equal the executable."""
     i, n = 0, len(words)
     while i < n:
         w = words[i]
@@ -191,8 +197,8 @@ def command_word(words):
             if i < n and _DURATION.match(words[i]):
                 i += 1
             continue
-        return w
-    return ""
+        return i
+    return n
 
 
 def reads_stdin_from_ssh(prefix):

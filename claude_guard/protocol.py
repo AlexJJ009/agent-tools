@@ -17,7 +17,7 @@ import sys
 import traceback
 
 from . import discover
-from .rules import command_rules, filesystem_scan, test_runner, timeout, worktree_add
+from .rules import argv_rules, command_rules, filesystem_scan, test_runner, timeout, worktree_add
 from .parse import executable_text
 
 ALLOW_MARKER = "# guard:allow"
@@ -42,7 +42,7 @@ def problems(tool_input, config):
     if found:
         return found
     # Project-specific declarative command rules (load / safety invariants) apply in foreground and background.
-    found = command_rules.check(command, config)
+    found = argv_rules.check(command, config) or command_rules.check(command, config)
     if found:
         return found
     if tool_input.get("run_in_background"):
@@ -141,6 +141,10 @@ def _codex_tool_input(event):
     if isinstance(command, list):
         command = shlex.join(str(part) for part in command)
     tool_input["command"] = command if isinstance(command, str) else ""
+    # exec_command yields a resumable session after this explicit short wait.
+    delay = tool_input.get("yield_time_ms")
+    if event.get("tool_name") == "exec_command" and type(delay) is int and 0 <= delay <= 500:
+        tool_input.setdefault("run_in_background", True)
     return tool_input
 
 
